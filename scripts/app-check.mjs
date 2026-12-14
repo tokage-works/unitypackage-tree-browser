@@ -164,6 +164,28 @@ try {
     "インストールしていない版では更新できないと知らせる",
   );
 
+  // 設定：右クリックのメニューへの登録（確認用の起動なので、エクスプローラーが読まない別のキーに書く）
+  const checkKey = "HKCU\\Software\\unitypackage-tree-browser-check";
+  const regCommand = () => {
+    const r = spawnSync("reg", ["query", `${checkKey}\\shell\\UnityPackageTreeBrowser\\command`, "/ve"], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout : "";
+  };
+  spawnSync("reg", ["delete", checkKey, "/f"], { encoding: "utf8" });
+  await dispatch({ type: "menuClicked", menu: "file" });
+  await page.run("[...document.querySelectorAll('.menubar__item')].find((b) => b.textContent.startsWith('設定')).click()");
+  s = await until((s) => s.modal.type === "settings" && s.modal.shellMenu !== null);
+  check(!s.modal.shellMenu.pointsHere, "設定：はじめは登録なし");
+  await page.run("document.querySelector('[aria-label=設定] input[type=checkbox]').click()");
+  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && s.modal.shellMenu?.pointsHere);
+  const command = regCommand();
+  check(command.includes("unitypackage-tree-browser.exe") && command.includes('"%1"'), "設定：登録すると、この exe と %1 のコマンドが入る");
+  await page.shot(join(outDir, "7-settings.png"));
+  await page.run("document.querySelector('[aria-label=設定] input[type=checkbox]').click()");
+  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && !s.modal.shellMenu?.pointsHere);
+  check(regCommand() === "", "設定：外すとコマンドが消える");
+  await dispatch({ type: "escapePressed" });
+  spawnSync("reg", ["delete", checkKey, "/f"], { encoding: "utf8" });
+
   // ツリーの一番上（パッケージ）のドラッグは、パッケージ名のフォルダーに入れて書き出す
   await dispatch({ type: "treeDragStarted", id: 0 });
   s = await until((s) => s.phase === "ready");

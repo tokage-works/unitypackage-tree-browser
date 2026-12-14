@@ -55,7 +55,7 @@ export function App() {
         )}
       </main>
       <StatusBar props={vm.status} onEvent={dispatch} />
-      <Dialogs modal={vm.modal} version={vm.status.version} onEvent={dispatch} />
+      <Dialogs modal={vm.modal} settings={vm.settings} version={vm.status.version} onEvent={dispatch} />
       {vm.dropOverlay && <div className="drop-overlay">ここに落とすと開きます</div>}
     </div>
   );

@@ -29,7 +29,11 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Velopack の起動時の処理。main の最初に呼ぶ。
 /// インストールやアンインストールのときに Velopack から呼ばれたら、ここで終了する
 pub fn handle_startup() {
-    VelopackApp::build().set_auto_apply_on_startup(false).run();
+    VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        // アンインストールでは、右クリックのメニューの登録も消す（この exe を指しているときだけ）
+        .on_before_uninstall_fast_callback(|_| crate::shell_menu::unregister_if_here())
+        .run();
 }
 
 pub struct Updater {

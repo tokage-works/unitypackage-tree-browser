@@ -23,6 +23,7 @@ export function MenuBar({ props, onEvent }: { props: ViewModel["menu"]; onEvent:
           enabled: props.canExtractToDest,
           event: { type: "extractShortcutPressed" },
         },
+        { label: "設定…", enabled: props.canSettings, event: { type: "settingsClicked" } },
         { label: "終了", shortcut: "Esc", enabled: props.canQuit, event: { type: "quitClicked" } },
       ],
     },

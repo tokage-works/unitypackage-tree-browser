@@ -11,6 +11,7 @@ import type {
   ExtractOutcome,
   ExtractRequest,
   FileKind,
+  ShellMenu,
   PackageDto,
   Progress,
   Settings,
@@ -39,6 +40,8 @@ export const api = {
   pickPackage: () => call<string | null>("pick_package"),
   pickDest: (current: string) => call<string | null>("pick_dest", { current }),
   applyUpdate: () => call<void>("apply_update"),
+  shellMenuStatus: () => call<ShellMenu>("shell_menu_status"),
+  setShellMenu: (enabled: boolean) => call<ShellMenu>("set_shell_menu", { enabled }),
   quit: () => call<void>("quit"),
 };
 

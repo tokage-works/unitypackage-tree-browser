@@ -810,6 +810,50 @@ pub fn pick_dest(app: AppHandle, current: String) -> Result<Option<String>, Stri
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellMenuDto {
+    /// 登録されている exe。無ければ None
+    registered: Option<String>,
+    /// 登録が、この exe を指している
+    points_here: bool,
+    this_exe: String,
+}
+
+impl From<crate::shell_menu::Status> for ShellMenuDto {
+    fn from(s: crate::shell_menu::Status) -> Self {
+        Self {
+            points_here: s.points_here(),
+            registered: s.registered,
+            this_exe: s.this_exe,
+        }
+    }
+}
+
+/// エクスプローラーの右クリックのメニューへの登録の状態
+#[tauri::command(async)]
+pub fn shell_menu_status() -> Result<ShellMenuDto, String> {
+    guard(|| Ok(crate::shell_menu::status().into()))
+}
+
+/// 右クリックのメニューに、この exe を登録する（enabled が false なら消す）
+#[tauri::command(async)]
+pub fn set_shell_menu(enabled: bool) -> Result<ShellMenuDto, String> {
+    guard(|| {
+        let result = if enabled {
+            crate::shell_menu::register()
+        } else {
+            crate::shell_menu::unregister()
+        };
+        log::event(if enabled {
+            "shell_menu.register"
+        } else {
+            "shell_menu.unregister"
+        });
+        result.map(Into::into)
+    })
+}
+
 /// ダウンロードした新しい版を、終了したあとに入れて起動し直す
 #[tauri::command(async)]
 pub fn apply_update(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {

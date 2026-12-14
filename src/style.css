@@ -599,6 +599,18 @@ img {
   word-break: break-all;
 }
 
+.dialog__section {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 8px 0 6px;
+}
+
+.dialog__note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  word-break: break-all;
+}
+
 .dialog__buttons {
   display: flex;
   justify-content: flex-end;

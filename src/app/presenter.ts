@@ -107,6 +107,18 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
     case "applyUpdate":
       api.applyUpdate().catch((e) => dispatch({ type: "updateFailed", message: message(e) }));
       return;
+    case "loadShellMenu":
+      api.shellMenuStatus().then(
+        (status) => dispatch({ type: "shellMenuLoaded", status }),
+        (e) => dispatch({ type: "shellMenuFailed", message: message(e) }),
+      );
+      return;
+    case "setShellMenu":
+      api.setShellMenu(effect.enabled).then(
+        (status) => dispatch({ type: "shellMenuLoaded", status }),
+        (e) => dispatch({ type: "shellMenuFailed", message: message(e) }),
+      );
+      return;
     case "quit":
       api.quit().catch(failed);
       return;

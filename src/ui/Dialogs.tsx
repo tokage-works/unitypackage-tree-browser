@@ -1,7 +1,51 @@
 import type { Event, Modal } from "../app/machine";
+import type { ViewModel } from "../app/viewmodel";
 
-/** 上書きの確認とバージョン情報。どれを出すかは状態機械が決める */
-export function Dialogs({ modal, version, onEvent }: { modal: Modal; version: string; onEvent: (e: Event) => void }) {
+/** 上書きの確認・設定・バージョン情報。どれを出すかは状態機械が決める */
+export function Dialogs({
+  modal,
+  settings,
+  version,
+  onEvent,
+}: {
+  modal: Modal;
+  settings: ViewModel["settings"];
+  version: string;
+  onEvent: (e: Event) => void;
+}) {
+  if (settings) {
+    return (
+      <div className="modal">
+        <div className="dialog" role="dialog" aria-label="設定">
+          <h2 className="dialog__title">設定</h2>
+          <h3 className="dialog__section">エクスプローラーの右クリックメニュー</h3>
+          <label className={`check${settings.enabled ? "" : " is-disabled"}`}>
+            <input
+              type="checkbox"
+              checked={settings.checked}
+              disabled={!settings.enabled}
+              onChange={() => onEvent({ type: "shellMenuToggled" })}
+            />
+            .unitypackage の右クリックメニューに「UnityPackage Tree Browser で開く」を出す
+          </label>
+          {settings.otherExe && (
+            <p className="dialog__note">
+              別の場所の exe が登録されています（{settings.otherExe}）。チェックを入れると、この exe に登録し直します。
+            </p>
+          )}
+          <p className="dialog__note">
+            Windows 11 では「その他のオプションを確認」（Shift+F10）の中に出ます。今のユーザーだけに登録し、管理者の権限は要りません。Unity で開く関連付けは変えません。
+          </p>
+          {settings.working && <p className="dialog__note">確かめています…</p>}
+          <div className="dialog__buttons">
+            <button type="button" className="button is-primary" onClick={() => onEvent({ type: "modalClosed" })}>
+              閉じる
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   if (modal.type === "about") {
     return (
       <div className="modal">

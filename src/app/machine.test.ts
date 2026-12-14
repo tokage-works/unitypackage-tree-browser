@@ -223,6 +223,39 @@ describe("展開先へ展開（Ctrl+E）とパッケージ名のフォルダー"
   });
 });
 
+describe("設定（右クリックのメニュー）", () => {
+  const here = { registered: "C:\\a\\uptb.exe", pointsHere: true, thisExe: "C:\\a\\uptb.exe" };
+  const none = { registered: null, pointsHere: false, thisExe: "C:\\a\\uptb.exe" };
+
+  it("開くと状態を読み、切り替えは読み終わってから1回だけ頼む", () => {
+    const opened1 = run(opened(), { type: "settingsClicked" });
+    expect(opened1.effects).toEqual([{ type: "loadShellMenu" }]);
+    // 読み込む前は切り替えられない
+    expect(transition(opened1.state, { type: "shellMenuToggled" }).effects).toEqual([]);
+    const loaded = transition(opened1.state, { type: "shellMenuLoaded", status: none }).state;
+    const r = run(loaded, { type: "shellMenuToggled" }, { type: "shellMenuToggled" });
+    expect(r.effects).toEqual([{ type: "setShellMenu", enabled: true }]);
+    const done = transition(r.state, { type: "shellMenuLoaded", status: here }).state;
+    expect(transition(done, { type: "shellMenuToggled" }).effects).toEqual([{ type: "setShellMenu", enabled: false }]);
+  });
+
+  it("別の場所の exe が登録されていたら、この exe に登録し直す", () => {
+    const other = { registered: "D:\\old\\uptb.exe", pointsHere: false, thisExe: "C:\\a\\uptb.exe" };
+    const s = run(opened(), { type: "settingsClicked" }, { type: "shellMenuLoaded", status: other }).state;
+    expect(transition(s, { type: "shellMenuToggled" }).effects).toEqual([{ type: "setShellMenu", enabled: true }]);
+  });
+
+  it("失敗したら知らせて読み直す。Esc で閉じ、終了はしない", () => {
+    const s = run(opened(), { type: "settingsClicked" }, { type: "shellMenuLoaded", status: none }, { type: "shellMenuToggled" }).state;
+    const failed = transition(s, { type: "shellMenuFailed", message: "登録できませんでした" });
+    expect(failed.state.notices.at(-1)?.kind).toBe("error");
+    expect(failed.effects).toEqual([{ type: "loadShellMenu" }]);
+    const esc = transition(failed.state, { type: "escapePressed" });
+    expect(esc.state.modal.type).toBe("none");
+    expect(esc.effects).toEqual([]);
+  });
+});
+
 describe("ESC", () => {
   it("開いているものを順に閉じ、何も無ければ終了する", () => {
     let r = run(opened(), { type: "menuClicked", menu: "file" }, { type: "escapePressed" });

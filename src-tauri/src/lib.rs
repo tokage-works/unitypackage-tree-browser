@@ -3,6 +3,7 @@ mod log;
 mod messages;
 mod settings;
 mod shell;
+mod shell_menu;
 mod update;
 mod win;
 
@@ -47,6 +48,8 @@ pub fn run() {
             commands::pick_package,
             commands::pick_dest,
             commands::apply_update,
+            commands::shell_menu_status,
+            commands::set_shell_menu,
             commands::quit,
         ])
         .setup(|app| {

@@ -73,6 +73,7 @@ export interface ViewModel {
     /** 展開先へ展開（Ctrl+E）。選んだものがあればそれだけ、無ければすべて */
     canExtractToDest: boolean;
     canQuit: boolean;
+    canSettings: boolean;
   };
   toolbar: {
     canOpen: boolean;
@@ -98,6 +99,16 @@ export interface ViewModel {
   progress: { label: string; percent: number | null; cancelling: boolean } | null;
   notices: Notice[];
   modal: Modal;
+  /** 設定のダイアログ。開いていなければ null */
+  settings: {
+    /** 右クリックのメニューに、この exe が登録されている */
+    checked: boolean;
+    enabled: boolean;
+    /** 状態を読み込んでいる、または変えている */
+    working: boolean;
+    /** 別の場所の exe が登録されているときの、その場所 */
+    otherExe: string | null;
+  } | null;
   dropOverlay: boolean;
   status: {
     counts: string;
@@ -220,6 +231,7 @@ export function viewModel(state: State): ViewModel {
       canOpen: idle,
       canExtractToDest: canExtractSelected || canExtractAll,
       canQuit: idle,
+      canSettings: idle,
     },
     toolbar: {
       canOpen: idle,
@@ -243,6 +255,16 @@ export function viewModel(state: State): ViewModel {
     progress: busy ? { label: progressLabel(state), percent, cancelling: state.cancelling } : null,
     notices: state.notices,
     modal: state.modal,
+    settings:
+      state.modal.type === "settings"
+        ? {
+            checked: state.modal.shellMenu?.pointsHere ?? false,
+            enabled: !state.modal.busy && state.modal.shellMenu !== null,
+            working: state.modal.busy || state.modal.shellMenu === null,
+            otherExe:
+              state.modal.shellMenu && !state.modal.shellMenu.pointsHere ? state.modal.shellMenu.registered : null,
+          }
+        : null,
     dropOverlay: state.dragOver,
     status: {
       counts,

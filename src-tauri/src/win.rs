@@ -307,3 +307,67 @@ pub fn instance_pids() -> Vec<u32> {
     }
     found
 }
+
+/// HKEY_CURRENT_USER の下に文字列の値を書く（キーが無ければ作る）。name が None なら既定の値
+pub fn reg_set_string(subkey: &str, name: Option<&str>, value: &str) -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+    let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let name = name.map(HSTRING::from);
+    let name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+    // SAFETY: 文字列は呼び出しの間生きていて、data の大きさ（終端の 0 を含むバイト数）を正しく渡している
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(subkey),
+            name,
+            REG_SZ.0,
+            Some(data.as_ptr().cast()),
+            (data.len() * 2) as u32,
+        )
+    }
+    .is_ok()
+}
+
+/// HKEY_CURRENT_USER の下の文字列の値を読む。無い・読めないときは None
+pub fn reg_get_string(subkey: &str, name: Option<&str>) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey = HSTRING::from(subkey);
+    let name = name.map(HSTRING::from);
+    let name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+    let mut buf = vec![0u16; 2048];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: buf は bytes の大きさがあり、呼び出しの間生きている
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &subkey,
+            name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    }
+    .is_ok();
+    if !ok {
+        return None;
+    }
+    let len = (bytes as usize / 2).saturating_sub(1).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// HKEY_CURRENT_USER の下のキーを、下の階層ごと消す。無かったときも true
+pub fn reg_delete_tree(subkey: &str) -> bool {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+    // SAFETY: 文字列は呼び出しの間生きている
+    let result = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(subkey)) };
+    result.is_ok() || result == ERROR_FILE_NOT_FOUND
+}
+
+/// ファイルの関連付けを変えたことをエクスプローラーに知らせる（右クリックのメニューに反映させる）
+pub fn notify_assoc_changed() {
+    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+    // SAFETY: 引数は定数だけ
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}

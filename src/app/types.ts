@@ -17,6 +17,15 @@ export interface BuildInfo {
   dirty: boolean;
 }
 
+/** エクスプローラーの右クリックのメニューへの登録 */
+export interface ShellMenu {
+  /** 登録されている exe。無ければ null */
+  registered: string | null;
+  /** 登録が、この exe を指している */
+  pointsHere: boolean;
+  thisExe: string;
+}
+
 export interface Context {
   version: string;
   build: BuildInfo | null;

@@ -19,6 +19,7 @@ import type {
   PackageDto,
   Progress,
   Settings,
+  ShellMenu,
 } from "./types";
 
 export type Phase =
@@ -41,7 +42,9 @@ export type Modal =
   | { type: "about" }
   | { type: "conflict"; request: ExtractRequest; count: number; samples: string[] }
   | { type: "pickingPackage" }
-  | { type: "pickingDest" };
+  | { type: "pickingDest" }
+  /** 設定。shellMenu は読み込むまで null、busy は登録・削除の最中 */
+  | { type: "settings"; shellMenu: ShellMenu | null; busy: boolean };
 
 export interface Notice {
   id: number;
@@ -119,6 +122,8 @@ export type Event =
   | { type: "destPicked"; path: string | null }
   | { type: "commandFailed"; message: string }
   | { type: "updateReady"; version: string }
+  | { type: "shellMenuLoaded"; status: ShellMenu }
+  | { type: "shellMenuFailed"; message: string }
   | { type: "updateFailed"; message: string }
   // 画面の操作から
   | { type: "menuClicked"; menu: Menu }
@@ -126,6 +131,8 @@ export type Event =
   | { type: "escapePressed" }
   | { type: "quitClicked" }
   | { type: "updateClicked" }
+  | { type: "settingsClicked" }
+  | { type: "shellMenuToggled" }
   | { type: "openClicked" }
   | { type: "aboutClicked" }
   | { type: "modalClosed" }
@@ -170,7 +177,9 @@ export type Effect =
   | { type: "pickDest"; current: string }
   | { type: "saveSettings"; settings: Settings }
   | { type: "quit" }
-  | { type: "applyUpdate" };
+  | { type: "applyUpdate" }
+  | { type: "loadShellMenu" }
+  | { type: "setShellMenu"; enabled: boolean };
 
 export interface Result {
   state: State;
@@ -544,7 +553,7 @@ export function transition(state: State, event: Event): Result {
       return same({ ...state, menu: null });
     case "escapePressed":
       if (state.menu) return same({ ...state, menu: null });
-      if (state.modal.type === "about") return same({ ...state, modal: { type: "none" } });
+      if (state.modal.type === "about" || state.modal.type === "settings") return same({ ...state, modal: { type: "none" } });
       if (state.modal.type === "conflict") return transition(state, { type: "conflictChosen", choice: "cancel" });
       if (isBusy(state)) return transition(state, { type: "cancelClicked" });
       if (state.filter) return same({ ...state, filter: "" });
@@ -565,11 +574,35 @@ export function transition(state: State, event: Event): Result {
       if (state.phase !== "empty" && state.phase !== "ready") return same({ ...state, menu: null });
       if (state.modal.type !== "none") return same({ ...state, menu: null });
       return { state: { ...state, menu: null, modal: { type: "pickingPackage" } }, effects: [{ type: "pickPackage" }] };
+    case "settingsClicked":
+      if (state.modal.type !== "none" || state.phase === "starting") return same({ ...state, menu: null });
+      return {
+        state: { ...state, menu: null, modal: { type: "settings", shellMenu: null, busy: false } },
+        effects: [{ type: "loadShellMenu" }],
+      };
+    case "shellMenuLoaded":
+      if (state.modal.type !== "settings") return same(state);
+      return same({ ...state, modal: { type: "settings", shellMenu: event.status, busy: false } });
+    case "shellMenuToggled": {
+      const modal = state.modal;
+      if (modal.type !== "settings" || modal.busy || !modal.shellMenu) return same(state);
+      // 別の場所の exe が登録されていたら、この exe に登録し直す
+      return {
+        state: { ...state, modal: { ...modal, busy: true } },
+        effects: [{ type: "setShellMenu", enabled: !modal.shellMenu.pointsHere }],
+      };
+    }
+    case "shellMenuFailed": {
+      const next = withNotice(state, "error", event.message);
+      if (state.modal.type !== "settings") return same(next);
+      // 途中まで変わったかもしれないので、今の状態を読み直す
+      return { state: { ...next, modal: { ...state.modal, busy: true } }, effects: [{ type: "loadShellMenu" }] };
+    }
     case "aboutClicked":
       if (state.modal.type !== "none") return same({ ...state, menu: null });
       return same({ ...state, menu: null, modal: { type: "about" } });
     case "modalClosed":
-      if (state.modal.type === "about") return same({ ...state, modal: { type: "none" } });
+      if (state.modal.type === "about" || state.modal.type === "settings") return same({ ...state, modal: { type: "none" } });
       return same(state);
 
     case "extractSelectedClicked":

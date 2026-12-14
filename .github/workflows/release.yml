@@ -1,0 +1,106 @@
+# v* のタグを push したら、検査とビルドをして、配布物を GitHub の Releases に公開する。
+#   - Velopack：Setup、ポータブル版の zip、更新用のパッケージ
+#   - exe 単体
+# 版は package.json の version（src-tauri/Cargo.toml と同じであること）、リリースの説明は CHANGELOG.md の「## <版>」の節
+# （どちらも scripts/release-info.mjs が読む。タグと版が合わない、節が無い・空なら止める）。
+# アクションはコミットの SHA で固定する（行末のコメントがそのタグ）。
+# トークンは、Releases を読み書きするステップにだけ渡す。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: 版とリリースの説明の確認
+        id: info
+        env:
+          TAG: ${{ github.ref_name }}
+          EXPECTED_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+        # 更新の取得元（Cargo.toml の repository）が、このリポジトリを指しているかも確かめる
+        run: node scripts/release-info.mjs --tag $env:TAG --repository $env:EXPECTED_REPOSITORY
+
+      - name: npm の依存を入れる
+        run: npm ci
+
+      - name: 画面の型チェック
+        run: npm run typecheck
+
+      - name: 画面のテスト
+        run: npm test
+
+      - name: 画面のビルド
+        run: npm run ui:build
+
+      - name: Rust のツールチェーン（rust-toolchain.toml の版）
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> ../target"
+
+      - name: 整形の確認
+        run: npm run fmt:check
+
+      - name: lint
+        run: npm run clippy
+
+      - name: Rust のテスト
+        run: npm run test:rust
+
+      # 版は .config/dotnet-tools.json（src-tauri/Cargo.toml の velopack と同じ版）。`dotnet vpk` で呼ぶ
+      - name: Velopack の CLI を入れる
+        run: dotnet tool restore
+
+      - name: 前の版を取る（差分の更新を作るため。最初の版では何もしない）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: ${{ steps.info.outputs.repository }}
+        run: |
+          $count = gh api "repos/${{ github.repository }}/releases" --jq "length"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($count -eq "0") {
+            Write-Output "前の版はありません"
+            exit 0
+          }
+          dotnet vpk download github --repoUrl $env:REPO_URL --token $env:GH_TOKEN --outputDir out/release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: 配布物を作る（exe のビルド、ユーザー名の検査、vpk pack）
+        run: npm run release:local
+
+      - name: GitHub の Releases に公開する
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: ${{ steps.info.outputs.repository }}
+          VERSION: ${{ steps.info.outputs.version }}
+        run: |
+          dotnet vpk upload github --repoUrl $env:REPO_URL --token $env:GH_TOKEN --publish --releaseName "v$env:VERSION" --tag "v$env:VERSION" --outputDir out/release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # exe 単体を足し、説明を CHANGELOG の節にする（vpk が説明を空のまま残すことがあるため）
+          gh release upload "v$env:VERSION" out/release/unitypackage-tree-browser.exe --repo "${{ github.repository }}"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          gh release edit "v$env:VERSION" --notes-file out/release-notes.md --repo "${{ github.repository }}"
+          if ($LASTEXITCODE -ne 0) { exit 1 }

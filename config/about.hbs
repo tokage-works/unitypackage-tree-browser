@@ -1,0 +1,40 @@
+# 第三者のソフトウェアのライセンス（THIRD-PARTY-NOTICES）
+
+UnityPackage Tree Browser の配布物（exe）に含まれる第三者のソフトウェアと、そのライセンスです。
+
+このファイルは `npm run notices` で作ります（手で編集しない）。依存を変えたら作り直してください。
+
+## ライセンスごとの数（Rust の crate）
+
+| ライセンス | crate の数 |
+|---|---|
+{{#each overview}}
+| {{{name}}}（{{{id}}}） | {{count}} |
+{{/each}}
+
+## crate の一覧
+
+Rust の crate（Windows 版の exe に入るもの）と、それぞれのライセンスの式です。
+MPL-2.0 の crate のソースは、crates.io の各 crate のページから取れます。
+
+| crate | 版 | ライセンス |
+|---|---|---|
+{{#each crates}}
+| {{{package.name}}} | {{{package.version}}} | {{{license}}} |
+{{/each}}
+
+## ライセンスの全文（Rust の crate）
+
+{{#each licenses}}
+### {{{name}}}（{{{id}}}）
+
+使っている crate：
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}
+{{/each}}
+
+````text
+{{{text}}}
+````
+
+{{/each}}

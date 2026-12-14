@@ -41,6 +41,10 @@ npm run build    # 配布用の exe を作る
 - gzip で固めたものに加えて、bzip2 で固めた unitypackage も開けます。
 - Esc はメニュー・ダイアログを閉じる、処理を中止する、検索を消す、の順に働き、どれにも当たらなければアプリを終了します。
 
+## 更新
+
+Setup（Velopack）でインストールした版は、起動の数秒後と、その後6時間ごとに GitHub の Releases で新しい版を確かめます。ダウンロードが済むと、ステータスバーに「再起動して v… に更新」が出ます。押さずに終了したときは、次に起動したときに入ります。exe だけを置いて使う版は更新しません。
+
 ## 設定
 
 設定は `%APPDATA%\io.github.tokage-works.unitypackage-tree-browser\settings.json` に保存されます。画面で変えるもので、手で書き換える必要はありません。
@@ -60,4 +64,6 @@ npm run test:rust   # unitypackage の読み込み・展開のテスト
 npm run clippy
 npm run check       # 合成のパッケージで、アプリを別のデスクトップに起動して操作を確かめる
 npm run probe -- <unitypackage> [展開先]   # 読み込みと展開の時間を測る
+npm run notices     # THIRD-PARTY-NOTICES.md を作り直す（cargo-about を使う）
+npm run release:local   # 配布物（Velopack の Setup・Portable.zip・exe 単体）を out\release\ に作る
 ```

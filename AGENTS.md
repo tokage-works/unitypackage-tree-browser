@@ -23,3 +23,6 @@ Explzhのように、そのままエクスプローラー風で表示、DnDで�
 - 画面は Root（`src/app/`）の状態機械が唯一の仲介役。View は props を描き、操作を親へ上げるだけ
 - unsafe は `src-tauri/src/win.rs`・`shell.rs`・`lib.rs`（fatal）だけに置く
 - cargo は直接動かさず、npm scripts（`scripts/with-target.mjs` 経由）で動かす。target は `%LOCALAPPDATA%\unitypackage-tree-browser\target`
+- Velopack の packId は `UnityPackageTreeBrowser`（`scripts/release-info.mjs`）。更新の取得元は `src-tauri/Cargo.toml` の `repository`。vpk の版は crate と同じにする（`.config/dotnet-tools.json`）
+- Velopack の通信が使う aws-lc-sys（C のコード）は、レジストリのパス（ユーザー名入り）を exe に残す。`scripts/build.mjs` が MSVC の `/d1trimfile` で削り、ビルドのあとに exe を検査する
+- 配布は GitHub Actions（`v*` のタグで `release.yml`）。手元でビルドした exe は配らない

@@ -1,0 +1,28 @@
+# cargo-about の設定。THIRD-PARTY-NOTICES.md を作るときに使う（npm run notices）。
+# 対象は Windows の配布物（exe）に入る crate。
+
+# 配布物の対象の環境。ほかの OS だけで使う crate は除く。
+targets = ["x86_64-pc-windows-msvc"]
+
+# 開発時・ビルド時だけ使う crate は exe に入らないので除く。
+# C のコードを含む aws-lc-sys（Velopack の通信の TLS）は通常の依存なので、除かれずに残る。
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+
+# 自分の crate（publish = false）は一覧に入れない。
+private = { ignore = true }
+
+# 依存に実際に出てくるライセンスだけを並べる（増えたら作成が失敗するので気づける）。
+# GPL、LGPL、AGPL はここに足さない（出てきたら依存を見直す）。
+# 「A OR B」の crate は、この並びで先にあるものを選ぶ。
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "bzip2-1.0.6",
+    "CDLA-Permissive-2.0",
+]

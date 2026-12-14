@@ -1,0 +1,62 @@
+# 型チェック、テスト、整形の確認、lint を Windows で動かす。
+# Rust の版は rust-toolchain.toml に従う。
+# アクションはコミットの SHA で固定する（行末のコメントがそのタグ）。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # scripts/with-target.mjs はこの値があればビルド先に使う。キャッシュするためリポジトリの中に置く
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: npm の依存を入れる
+        run: npm ci
+
+      - name: 画面の型チェック
+        run: npm run typecheck
+
+      - name: 画面のテスト
+        run: npm test
+
+      # tauri::generate_context! が画面のビルド結果（dist/）を読むので、clippy より前に作る
+      - name: 画面のビルド
+        run: npm run ui:build
+
+      - name: Rust のツールチェーン（rust-toolchain.toml の版）
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> ../target"
+
+      - name: 整形の確認
+        run: npm run fmt:check
+
+      - name: lint
+        run: npm run clippy
+
+      - name: Rust のテスト
+        run: npm run test:rust

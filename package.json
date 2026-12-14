@@ -9,6 +9,8 @@
     "test": "vitest run",
     "app": "vite build && node scripts/with-target.mjs cargo run --manifest-path src-tauri/Cargo.toml -p unitypackage-tree-browser --",
     "build": "node scripts/build.mjs",
+    "release:local": "node scripts/release-local.mjs",
+    "notices": "node scripts/third-party-notices.mjs",
     "test:rust": "node scripts/with-target.mjs cargo test --manifest-path src-tauri/Cargo.toml --workspace",
     "clippy": "node scripts/with-target.mjs cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings",
     "fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml --all",

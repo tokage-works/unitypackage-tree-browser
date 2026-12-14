@@ -15,3 +15,9 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 tar = { version = "0.4", default-features = false }
 # bzip2 で固めた unitypackage もある（AreaLit など）。既定の機能は純 Rust の実装
 bzip2 = "0.6"
+# プレビュー：tga を png に直す（ほかの形式は WebView がそのまま描く）
+image = { version = "0.25", default-features = false, features = ["tga", "png"] }
+# プレビュー：画像の幅と高さを、中身を展開せずに読む
+imagesize = "0.14"
+# プレビュー：UTF-8 でないテキスト（Shift_JIS・UTF-16）
+encoding_rs = "0.8"

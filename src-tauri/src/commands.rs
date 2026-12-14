@@ -4,7 +4,7 @@
 //! 時間のかかる処理（開く・展開・ドラッグ前の書き出し）は同時に1つだけ（[`Job`]）。
 //! 進み具合は [`EVENT_PROGRESS`] で知らせ、[`cancel_job`] で中止できる。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -50,6 +50,10 @@ pub struct AppState {
     pub next_id: AtomicU64,
     /// 拡張子ごとのアイコンと種類名
     pub kinds: Mutex<HashMap<String, FileKindDto>>,
+    /// 読んでいるプレビューの中止の印（次の依頼で中止する）
+    pub preview_job: Mutex<Option<Arc<AtomicBool>>>,
+    /// 読んだプレビュー（パッケージの番号、項目の番号、中身）
+    pub previews: Mutex<VecDeque<(u64, usize, PreviewDto)>>,
     pub updater: Arc<Updater>,
 }
 
@@ -697,28 +701,223 @@ pub fn reveal(path: String) -> Result<(), String> {
     })
 }
 
-/// プレビュー（PNG の data URL）。無ければ None
+/// プレビューの中身
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum PreviewDto {
+    #[serde(rename_all = "camelCase")]
+    Image {
+        /// data URL
+        url: String,
+        width: Option<u32>,
+        height: Option<u32>,
+        /// ファイルそのものではなく、Unity が作ったプレビュー（preview.png）
+        unity: bool,
+    },
+    Text {
+        text: String,
+        /// 先頭だけを読んだ
+        truncated: bool,
+    },
+    /// シーン・Prefab の構成と、テキスト
+    #[serde(rename_all = "camelCase")]
+    Outline {
+        rows: Vec<OutlineRowDto>,
+        /// 行を上限で切った
+        rows_truncated: bool,
+        text: String,
+        /// テキストを先頭で切った
+        truncated: bool,
+    },
+    /// 見せられないときの理由
+    Message { text: String },
+}
+
+/// 構成の1行（GameObject か、入れ子の Prefab）
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineRowDto {
+    depth: u32,
+    name: String,
+    components: Vec<String>,
+    active: bool,
+    prefab: bool,
+    /// 入れ子の Prefab の元のファイル名。パッケージに無ければ None
+    source: Option<String>,
+}
+
+impl PreviewDto {
+    /// 覚えておくときの大きさの目安
+    fn weight(&self) -> usize {
+        match self {
+            PreviewDto::Image { url, .. } => url.len(),
+            PreviewDto::Text { text, .. } => text.len(),
+            PreviewDto::Outline { rows, text, .. } => {
+                text.len()
+                    + rows
+                        .iter()
+                        .map(|r| {
+                            64 + r.name.len()
+                                + r.components.iter().map(|c| 24 + c.len()).sum::<usize>()
+                        })
+                        .sum::<usize>()
+            }
+            PreviewDto::Message { text } => text.len(),
+        }
+    }
+}
+
+/// 覚えておくプレビューの数と、1つの大きさの上限
+const PREVIEW_CACHE: usize = 16;
+const PREVIEW_CACHE_ITEM: usize = 8 * 1024 * 1024;
+
+fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn limit_text(limit: u64) -> String {
+    format!(
+        "大きすぎるため表示していません（{} MB まで）",
+        limit / 1024 / 1024
+    )
+}
+
+/// 選んだファイルの中身を、プレビュー向けに読む。
+/// 次の依頼が来たら、読みかけのものは中止する（展開などの処理とは別に動く）
 #[tauri::command(async)]
 pub fn preview(
     state: State<'_, AppState>,
     package_id: u64,
     id: usize,
-) -> Result<Option<String>, String> {
+) -> Result<PreviewDto, String> {
     guard(|| {
         let package = current(&state, package_id)?;
-        let bytes = package
+        let node = package.tree.nodes.get(id).ok_or("項目が見つかりません")?;
+        if node.kind != Kind::File {
+            return Err("ファイルを選んでください".into());
+        }
+        let asset = node
+            .asset
+            .map(|a| &package.assets[a])
+            .ok_or("項目が見つかりません")?;
+        if let Some(hit) = lock(&state.previews)
+            .iter()
+            .find(|(p, i, _)| *p == package_id && *i == id)
+        {
+            return Ok(hit.2.clone());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(old) = lock(&state.preview_job).replace(cancel.clone()) {
+            old.store(true, Ordering::Relaxed);
+        }
+        // GUID → パッケージの中のファイル名（シーン・Prefab の中のスクリプトの名前に使う）
+        let names: HashMap<&str, &str> = package
             .tree
             .nodes
-            .get(id)
-            .and_then(|n| n.asset)
-            .and_then(|a| package.assets[a].preview.as_ref());
-        Ok(bytes.map(|b| {
-            format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(b)
-            )
-        }))
+            .iter()
+            .filter(|n| n.kind == Kind::File)
+            .filter_map(|n| Some((package.assets[n.asset?].guid.as_str(), n.name.as_str())))
+            .collect();
+        let name_of = |g: &str| names.get(g).map(|n| (*n).to_owned());
+        let loaded = uptb_core::preview::load(
+            &package.path,
+            &asset.guid,
+            &node.name,
+            node.size,
+            &cancel,
+            &name_of,
+        );
+        use uptb_core::preview::Content;
+        let reason = match loaded {
+            Ok(Content::Image { mime, bytes, size }) => {
+                return Ok(remember(
+                    &state,
+                    package_id,
+                    id,
+                    PreviewDto::Image {
+                        url: data_url(mime, &bytes),
+                        width: size.map(|s| s.0),
+                        height: size.map(|s| s.1),
+                        unity: false,
+                    },
+                ));
+            }
+            Ok(Content::Text { text, truncated }) => {
+                return Ok(remember(
+                    &state,
+                    package_id,
+                    id,
+                    PreviewDto::Text { text, truncated },
+                ));
+            }
+            Ok(Content::Outline {
+                outline,
+                text,
+                truncated,
+            }) => {
+                let rows = outline
+                    .rows
+                    .into_iter()
+                    .map(|r| OutlineRowDto {
+                        depth: r.depth,
+                        name: r.name,
+                        components: r.components,
+                        active: r.active,
+                        prefab: r.prefab,
+                        source: r.source,
+                    })
+                    .collect();
+                return Ok(remember(
+                    &state,
+                    package_id,
+                    id,
+                    PreviewDto::Outline {
+                        rows,
+                        rows_truncated: outline.truncated,
+                        text,
+                        truncated,
+                    },
+                ));
+            }
+            Ok(Content::Binary) => "バイナリのファイルのため、中を表示できません".to_string(),
+            Ok(Content::Unsupported) => "この種類のファイルは、中を表示できません".to_string(),
+            Ok(Content::TooLarge { limit }) => limit_text(limit),
+            Ok(Content::Broken) => "画像を読み込めませんでした".to_string(),
+            Ok(Content::Missing) => "パッケージの中に見つかりませんでした".to_string(),
+            Err(uptb_core::Error::Cancelled) => return Err("中止しました".into()),
+            Err(e) => {
+                log::failure("preview", e.kind());
+                "読み込めませんでした".to_string()
+            }
+        };
+        // 中を見せられないときは、Unity が作ったプレビューがあればそれを見せる
+        let dto = match asset.preview.as_ref() {
+            Some(png) => PreviewDto::Image {
+                url: data_url("image/png", png),
+                width: None,
+                height: None,
+                unity: true,
+            },
+            None => PreviewDto::Message { text: reason },
+        };
+        Ok(remember(&state, package_id, id, dto))
     })
+}
+
+/// 読んだプレビューを覚える（古いものから捨てる）
+fn remember(state: &AppState, package_id: u64, id: usize, dto: PreviewDto) -> PreviewDto {
+    if dto.weight() <= PREVIEW_CACHE_ITEM {
+        let mut cache = lock(&state.previews);
+        cache.retain(|(p, _, _)| *p == package_id);
+        if cache.len() >= PREVIEW_CACHE {
+            cache.pop_front();
+        }
+        cache.push_back((package_id, id, dto.clone()));
+    }
+    dto
 }
 
 #[derive(Serialize, Clone)]

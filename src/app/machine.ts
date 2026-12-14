@@ -7,7 +7,7 @@
 // - 純粋な関数なので、vitest でそのまま試せる
 
 import { listIds, type Sort, type SortKey } from "./listing";
-import { ancestry, kindKeys, type Pkg, ROOT, toPkg } from "./pkg";
+import { ancestry, folderChildren, kindKeys, type Pkg, ROOT, toPkg, visibleTree } from "./pkg";
 import type {
   BuildInfo,
   Context,
@@ -17,6 +17,7 @@ import type {
   ExtractRequest,
   FileKind,
   PackageDto,
+  PreviewContent,
   Progress,
   Settings,
   ShellMenu,
@@ -81,8 +82,15 @@ export interface State {
   notices: Notice[];
   nextNoticeId: number;
   kinds: Record<string, FileKind>;
-  /** 選んだ1つの項目のプレビュー */
-  preview: { id: number; url: string | null } | null;
+  /**
+   * 選んだ1つのファイルのプレビュー。
+   * waiting：選び直しが続く間は読まずに待つ（PREVIEW_DELAY）、loading：読んでいる、done：読んだ
+   */
+  preview: { id: number; status: "waiting" | "loading" | "done"; content: PreviewContent | null } | null;
+  /** プレビューの欄の幅 */
+  previewWidth: number;
+  /** シーン・Prefab を、構成とテキストのどちらで見せるか */
+  previewMode: PreviewMode;
   /** ファイルがウィンドウの上にドラッグされている */
   dragOver: boolean;
   treeWidth: number;
@@ -95,6 +103,12 @@ export interface State {
   /** 更新を頼んで、終了を待っている */
   updating: boolean;
 }
+
+/** シーン・Prefab を、構成とテキストのどちらで見せるか */
+export type PreviewMode = "outline" | "text";
+
+/** 左のツリーのキー操作 */
+export type TreeKey = "up" | "down" | "left" | "right" | "home" | "end" | "pageUp" | "pageDown";
 
 export type ListKey = "up" | "down" | "home" | "end" | "pageUp" | "pageDown" | "enter" | "back" | "selectAll";
 
@@ -117,7 +131,9 @@ export type Event =
   | { type: "itemOpened" }
   | { type: "itemOpenFailed"; message: string }
   | { type: "kindsLoaded"; kinds: FileKind[] }
-  | { type: "previewLoaded"; id: number; url: string | null }
+  | { type: "previewTimerFired"; id: number }
+  | { type: "previewLoaded"; id: number; content: PreviewContent }
+  | { type: "previewFailed"; id: number; message: string }
   | { type: "packagePicked"; path: string | null }
   | { type: "destPicked"; path: string | null }
   | { type: "commandFailed"; message: string }
@@ -143,6 +159,9 @@ export type Event =
   | { type: "treeNodeClicked"; id: number }
   | { type: "treeToggleClicked"; id: number }
   | { type: "treeResized"; width: number }
+  | { type: "treeKey"; key: TreeKey; page: number }
+  | { type: "previewResized"; width: number }
+  | { type: "previewModeChanged"; mode: PreviewMode }
   | { type: "rowClicked"; id: number; ctrl: boolean; shift: boolean }
   | { type: "rowDoubleClicked"; id: number }
   | { type: "rowDragStarted"; id: number }
@@ -172,6 +191,8 @@ export type Effect =
   | { type: "openItem"; packageId: number; id: number }
   | { type: "reveal"; path: string }
   | { type: "loadKinds"; keys: string[] }
+  /** ms ミリ秒後に previewTimerFired を返す */
+  | { type: "previewTimer"; id: number; ms: number }
   | { type: "loadPreview"; packageId: number; id: number }
   | { type: "pickPackage" }
   | { type: "pickDest"; current: string }
@@ -207,6 +228,8 @@ export const initialState: State = {
   nextNoticeId: 1,
   kinds: {},
   preview: null,
+  previewWidth: 320,
+  previewMode: "outline",
   dragOver: false,
   treeWidth: 240,
   version: "",
@@ -215,6 +238,9 @@ export const initialState: State = {
   update: null,
   updating: false,
 };
+
+/** 選んでから読み始めるまでの待ち時間（キーで選び直し続ける間は読まない） */
+export const PREVIEW_DELAY = 150;
 
 const BUSY: Phase[] = ["opening", "extracting", "dragging", "launching"];
 
@@ -300,17 +326,17 @@ function navigate(state: State, id: number): State {
   };
 }
 
-/** 選択を変え、1つだけを選んでいてプレビューがあれば取りに行く */
+/** 選択を変える。ファイルを1つだけ選んだら、少し待ってからプレビューを読む */
 function select(state: State, selection: number[], anchor: number | null, focus: number | null): Result {
   const next: State = { ...state, selection, anchor, focus };
   const pkg = state.pkg;
   const one = selection.length === 1 ? selection[0] : null;
-  const target = pkg && one !== null && pkg.nodes[one]?.preview ? one : null;
+  const target = pkg && one !== null && pkg.nodes[one] && !pkg.nodes[one].dir ? one : null;
   if (target === (state.preview?.id ?? null)) return same(next);
-  if (target === null || !pkg) return same({ ...next, preview: null });
+  if (target === null) return same({ ...next, preview: null });
   return {
-    state: { ...next, preview: { id: target, url: null } },
-    effects: [{ type: "loadPreview", packageId: pkg.id, id: target }],
+    state: { ...next, preview: { id: target, status: "waiting", content: null } },
+    effects: [{ type: "previewTimer", id: target, ms: PREVIEW_DELAY }],
   };
 }
 
@@ -390,6 +416,46 @@ function openItem(state: State, id: number): Result {
     state: { ...state, phase: "launching", progress: null, cancelling: false },
     effects: [{ type: "openItem", packageId: pkg.id, id }],
   };
+}
+
+/** ツリーのキー操作。上下で隣のフォルダーへ、右で開く（開いていれば最初の子へ）、左で閉じる（閉じていれば親へ） */
+function onTreeKey(state: State, key: TreeKey, page: number): Result {
+  const pkg = state.pkg;
+  if (!pkg) return same(state);
+  const rows = visibleTree(pkg, state.expanded).map((r) => r.id);
+  // 今のフォルダーが閉じたフォルダーの中に隠れていたら、見えている一番近い祖先から動く
+  const shown = new Set(rows);
+  const cur = [...ancestry(pkg, state.folder)].reverse().find((i) => shown.has(i)) ?? ROOT;
+  const at = rows.indexOf(cur);
+  const go = (id: number) => (id === state.folder ? same(state) : same(navigate(state, id)));
+  const step = Math.max(1, page);
+  switch (key) {
+    case "up":
+      return go(rows[Math.max(0, at - 1)]);
+    case "down":
+      return go(rows[Math.min(rows.length - 1, at + 1)]);
+    case "home":
+      return go(rows[0]);
+    case "end":
+      return go(rows[rows.length - 1]);
+    case "pageUp":
+      return go(rows[Math.max(0, at - step)]);
+    case "pageDown":
+      return go(rows[Math.min(rows.length - 1, at + step)]);
+    case "right": {
+      const kids = folderChildren(pkg, cur);
+      if (kids.length === 0) return go(cur);
+      if (!state.expanded.includes(cur)) return same({ ...state, expanded: [...state.expanded, cur] });
+      return go(kids[0]);
+    }
+    case "left": {
+      if (state.expanded.includes(cur) && folderChildren(pkg, cur).length > 0) {
+        return same({ ...state, expanded: state.expanded.filter((i) => i !== cur) });
+      }
+      const parent = pkg.nodes[cur].parent;
+      return go(parent >= 0 ? parent : cur);
+    }
+  }
 }
 
 function onListKey(state: State, key: ListKey, shift: boolean, page: number): Result {
@@ -528,9 +594,21 @@ export function transition(state: State, event: Event): Result {
       for (const k of event.kinds) kinds[k.ext] = k;
       return same({ ...state, kinds });
     }
+    case "previewTimerFired": {
+      const pkg = state.pkg;
+      if (!pkg || state.preview?.id !== event.id || state.preview.status !== "waiting") return same(state);
+      return {
+        state: { ...state, preview: { ...state.preview, status: "loading" } },
+        effects: [{ type: "loadPreview", packageId: pkg.id, id: event.id }],
+      };
+    }
     case "previewLoaded":
       if (state.preview?.id !== event.id) return same(state);
-      return same({ ...state, preview: { id: event.id, url: event.url } });
+      return same({ ...state, preview: { id: event.id, status: "done", content: event.content } });
+    case "previewFailed":
+      // 選び直して中止されたものは、もう見ていない（id が違う）ので捨てる
+      if (state.preview?.id !== event.id) return same(state);
+      return same({ ...state, preview: { id: event.id, status: "done", content: { kind: "message", text: event.message } } });
 
     case "packagePicked":
       if (state.modal.type !== "pickingPackage") return same(state);
@@ -634,6 +712,12 @@ export function transition(state: State, event: Event): Result {
     }
     case "treeResized":
       return same({ ...state, treeWidth: Math.round(Math.min(600, Math.max(140, event.width))) });
+    case "treeKey":
+      return onTreeKey(state, event.key, event.page);
+    case "previewResized":
+      return same({ ...state, previewWidth: Math.round(Math.min(1000, Math.max(180, event.width))) });
+    case "previewModeChanged":
+      return same({ ...state, previewMode: event.mode });
 
     case "rowClicked": {
       const { id, ctrl, shift } = event;

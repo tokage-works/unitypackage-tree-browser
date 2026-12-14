@@ -350,3 +350,66 @@ fn パッケージでないものは断る() {
     let r = reader::scan(&path, &AtomicBool::new(false), &mut |_, _| {});
     assert!(matches!(r, Err(Error::NotPackage)), "{r:?}");
 }
+
+#[test]
+fn プレビューのために1つだけ読む() {
+    use uptb_core::preview::{self, Content};
+    let w = Work::new("preview");
+    let pkg = w.package(&sample());
+    let no = AtomicBool::new(false);
+    assert_eq!(
+        preview::load(&pkg, "eeee", "readme.txt", 5, &no, &|_| None).unwrap(),
+        Content::Text {
+            text: "hello".into(),
+            truncated: false
+        }
+    );
+    // 画像はそのまま（幅と高さは、読めなければ None）
+    assert_eq!(
+        preview::load(&pkg, "dddd", "face.png", 8, &no, &|_| None).unwrap(),
+        Content::Image {
+            mime: "image/png",
+            bytes: b"PNG-face".to_vec(),
+            size: None
+        }
+    );
+    // テキストでないと分かっているものは読まない
+    assert_eq!(
+        preview::load(&pkg, "cccc", "body.fbx", 3, &no, &|_| None).unwrap(),
+        Content::Unsupported
+    );
+    assert_eq!(
+        preview::load(&pkg, "zzzz", "none.txt", 1, &no, &|_| None).unwrap(),
+        Content::Missing
+    );
+    assert!(matches!(
+        preview::load(
+            &pkg,
+            "eeee",
+            "readme.txt",
+            5,
+            &AtomicBool::new(true),
+            &|_| None
+        ),
+        Err(Error::Cancelled)
+    ));
+
+    // Prefab は構成とテキストを返す。スクリプトの名前は name_of で引く
+    let prefab = "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 4}\n  - component: {fileID: 114}\n  m_Name: Chair\n  m_IsActive: 1\n--- !u!4 &4\nTransform:\n  m_GameObject: {fileID: 1}\n  m_Father: {fileID: 0}\n--- !u!114 &114\nMonoBehaviour:\n  m_GameObject: {fileID: 1}\n  m_Script: {fileID: 11500000, guid: 5555, type: 3}\n";
+    let pkg = w.package(&[f("pppp", "Assets/Chair.prefab", prefab.as_bytes())]);
+    let name_of = |g: &str| (g == "5555").then(|| "Spin.cs".to_owned());
+    let size = prefab.len() as u64;
+    let Content::Outline {
+        outline,
+        text,
+        truncated,
+    } = preview::load(&pkg, "pppp", "Chair.prefab", size, &no, &name_of).unwrap()
+    else {
+        panic!("構成になっていない");
+    };
+    assert_eq!(text, prefab);
+    assert!(!truncated && !outline.truncated);
+    assert_eq!(outline.rows.len(), 1);
+    assert_eq!(outline.rows[0].name, "Chair");
+    assert_eq!(outline.rows[0].components, ["Spin"]);
+}

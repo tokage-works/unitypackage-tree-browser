@@ -104,3 +104,33 @@ export interface FileKind {
   icon: string | null;
   typeName: string;
 }
+
+/** 選んだファイルのプレビュー（commands.rs の PreviewDto） */
+export type PreviewContent =
+  | {
+      kind: "image";
+      /** data URL */
+      url: string;
+      width: number | null;
+      height: number | null;
+      /** ファイルそのものではなく、Unity が作ったプレビュー */
+      unity: boolean;
+    }
+  | { kind: "text"; text: string; truncated: boolean }
+  /** シーン・Prefab の構成と、テキスト */
+  | { kind: "outline"; rows: OutlineRow[]; rowsTruncated: boolean; text: string; truncated: boolean }
+  /** 見せられないときの理由 */
+  | { kind: "message"; text: string };
+
+/** シーン・Prefab の構成の1行（GameObject か、入れ子の Prefab） */
+export type OutlineRow = {
+  depth: number;
+  name: string;
+  /** コンポーネントの名前（Transform は除く） */
+  components: string[];
+  active: boolean;
+  /** 入れ子の Prefab */
+  prefab: boolean;
+  /** 入れ子の Prefab の元のファイル名。パッケージに無ければ null */
+  source: string | null;
+};

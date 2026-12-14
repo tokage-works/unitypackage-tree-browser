@@ -1,4 +1,5 @@
 //! 時間を測るための、合成の unitypackage を作る（中身は乱数なので圧縮が効かない）。
+//! プレビューの確認用に、最後のフォルダに readme.txt・Chair.prefab・Spinner.cs を入れる。
 //!   cargo run --release -p uptb-core --example make_sample -- <出力先> <大きさ MB> [ファイル数]
 
 use std::fs::File;
@@ -67,6 +68,45 @@ fn main() {
         );
         add(&mut b, format!("{guid}/pathname"), path.as_bytes());
     }
+    // プレビューの確認に使うテキスト（最後のフォルダに入れる）
+    let guid = "0000000000000000000000000000beef";
+    add(
+        &mut b,
+        format!("{guid}/asset"),
+        "サンプルの説明です。\n日本語のテキスト。\n".as_bytes(),
+    );
+    add(
+        &mut b,
+        format!("{guid}/pathname"),
+        format!("Assets/Sample/Folder{:02}/readme.txt", folders - 1).as_bytes(),
+    );
+    // 構成の確認に使う Prefab と、その中で使うスクリプト
+    let script = "0000000000000000000000000000cafe";
+    add(
+        &mut b,
+        format!("{script}/asset"),
+        b"public class Spinner : UnityEngine.MonoBehaviour {}\n",
+    );
+    add(
+        &mut b,
+        format!("{script}/pathname"),
+        format!("Assets/Sample/Folder{:02}/Spinner.cs", folders - 1).as_bytes(),
+    );
+    let prefab = format!(
+        "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n\
+         --- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {{fileID: 4}}\n  m_Name: Chair\n  m_IsActive: 1\n\
+         --- !u!4 &4\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Children:\n  - {{fileID: 5}}\n  m_Father: {{fileID: 0}}\n\
+         --- !u!1 &2\nGameObject:\n  m_Component:\n  - component: {{fileID: 5}}\n  - component: {{fileID: 114}}\n  m_Name: \"\\u5EA7\\u9762\"\n  m_IsActive: 1\n\
+         --- !u!4 &5\nTransform:\n  m_GameObject: {{fileID: 2}}\n  m_Children: []\n  m_Father: {{fileID: 4}}\n\
+         --- !u!114 &114\nMonoBehaviour:\n  m_GameObject: {{fileID: 2}}\n  m_Script: {{fileID: 11500000, guid: {script}, type: 3}}\n"
+    );
+    let guid = "0000000000000000000000000000c4a1";
+    add(&mut b, format!("{guid}/asset"), prefab.as_bytes());
+    add(
+        &mut b,
+        format!("{guid}/pathname"),
+        format!("Assets/Sample/Folder{:02}/Chair.prefab", folders - 1).as_bytes(),
+    );
     b.into_inner().unwrap().finish().unwrap().flush().unwrap();
     println!("作りました: {out}（{count} ファイル、1つ {per_file} バイト）");
 }

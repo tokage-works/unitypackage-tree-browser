@@ -1,9 +1,9 @@
 // 状態から、各 View に渡す表示用の値を作る（純粋な関数）。View はこの値を描くだけ
 
 import { listIds, type SortKey, typeName } from "./listing";
-import { isBusy, type Menu, type Modal, type Notice, type State } from "./machine";
-import { ancestry, displayPath, kindKey, type Pkg, ROOT } from "./pkg";
-import type { BuildInfo } from "./types";
+import { isBusy, type Menu, type Modal, type Notice, type PreviewMode, type State } from "./machine";
+import { ancestry, displayPath, folderChildren, kindKey, type Pkg, ROOT, visibleTree } from "./pkg";
+import type { BuildInfo, OutlineRow } from "./types";
 
 export function formatSize(bytes: number): string {
   // エクスプローラーと同じく KB で切り上げる
@@ -86,7 +86,13 @@ export interface ViewModel {
     filterEnabled: boolean;
   };
   dest: { value: string; enabled: boolean; canReveal: boolean; packageFolder: boolean };
-  tree: { rows: TreeRow[]; width: number; dragEnabled: boolean } | null;
+  tree: {
+    rows: TreeRow[];
+    width: number;
+    dragEnabled: boolean;
+    /** 今のフォルダーの行（見えていなければ -1）。キーで動いたときに見える所まで送る */
+    currentIndex: number;
+  } | null;
   list: {
     rows: ListRow[];
     sort: { key: SortKey; desc: boolean };
@@ -95,7 +101,8 @@ export interface ViewModel {
     focusIndex: number;
     empty: string | null;
   } | null;
-  preview: { url: string; name: string } | null;
+  /** 右のプレビューの欄（パッケージを開いている間は出す） */
+  preview: { width: number; body: PreviewBody } | null;
   progress: { label: string; percent: number | null; cancelling: boolean } | null;
   notices: Notice[];
   modal: Modal;
@@ -119,26 +126,104 @@ export interface ViewModel {
   };
 }
 
+export type PreviewBody =
+  /** 何を出すかの案内（ファイルを選んでいない、複数を選んでいる、など） */
+  | { kind: "hint"; text: string }
+  | { kind: "loading"; name: string }
+  | { kind: "image"; name: string; url: string; caption: string }
+  | { kind: "text"; name: string; text: string; note: string | null }
+  /** シーン・Prefab。構成（rows）とテキストを、mode で切り替えて見せる */
+  | {
+      kind: "outline";
+      name: string;
+      mode: PreviewMode;
+      rows: OutlineRowView[];
+      note: string;
+      text: string;
+      textNote: string | null;
+    }
+  | { kind: "message"; name: string; text: string };
+
+export type OutlineRowView = {
+  depth: number;
+  name: string;
+  /** コンポーネントの名前など（空なら出さない） */
+  detail: string;
+  inactive: boolean;
+  /** 入れ子の Prefab */
+  prefab: boolean;
+};
+
+const TEXT_NOTE = "先頭の 512 KB だけを表示しています";
+
+function outlineRow(r: OutlineRow): OutlineRowView {
+  const parts = r.prefab ? [`Prefab：${r.source ?? "パッケージにありません"}`, ...r.components] : r.components;
+  return {
+    depth: r.depth,
+    name: r.name || "（名前なし）",
+    detail: parts.join(" · "),
+    inactive: !r.active,
+    prefab: r.prefab,
+  };
+}
+
 function treeRows(state: State, pkg: Pkg): TreeRow[] {
-  const rows: TreeRow[] = [];
   const open = new Set(state.expanded);
   const folderIcon = state.kinds[""]?.icon ?? null;
-  const walk = (id: number, depth: number) => {
-    const kids = pkg.children[id].filter((c) => pkg.nodes[c].dir);
-    const expanded = open.has(id);
-    rows.push({
-      id,
-      depth,
-      name: pkg.nodes[id].name,
-      icon: folderIcon,
-      hasChildren: kids.length > 0,
-      expanded,
-      current: id === state.folder,
-    });
-    if (expanded) for (const c of kids) walk(c, depth + 1);
+  return visibleTree(pkg, state.expanded).map(({ id, depth }) => ({
+    id,
+    depth,
+    name: pkg.nodes[id].name,
+    icon: folderIcon,
+    hasChildren: folderChildren(pkg, id).length > 0,
+    expanded: open.has(id),
+    current: id === state.folder,
+  }));
+}
+
+function treeView(state: State, pkg: Pkg, ready: boolean): NonNullable<ViewModel["tree"]> {
+  const rows = treeRows(state, pkg);
+  return {
+    rows,
+    width: state.treeWidth,
+    dragEnabled: ready,
+    currentIndex: rows.findIndex((r) => r.current),
   };
-  walk(ROOT, 0);
-  return rows;
+}
+
+function previewBody(state: State, pkg: Pkg): PreviewBody {
+  const p = state.preview;
+  if (!p) {
+    const n = state.selection.length;
+    if (n > 1) return { kind: "hint", text: `${n} 個を選んでいます` };
+    if (n === 1) return { kind: "hint", text: "フォルダーです" };
+    return { kind: "hint", text: "ファイルを1つ選ぶと、中身をここに表示します" };
+  }
+  const name = pkg.nodes[p.id]?.name ?? "";
+  const c = p.content;
+  if (!c) return { kind: "loading", name };
+  switch (c.kind) {
+    case "image": {
+      const size = c.width && c.height ? `${c.width} × ${c.height}` : "";
+      return { kind: "image", name, url: c.url, caption: c.unity ? "Unity が作ったプレビュー" : size };
+    }
+    case "text":
+      return { kind: "text", name, text: c.text, note: c.truncated ? TEXT_NOTE : null };
+    case "outline":
+      return {
+        kind: "outline",
+        name,
+        mode: state.previewMode,
+        rows: c.rows.map(outlineRow),
+        note: c.rowsTruncated
+          ? `先頭の ${c.rows.length} 個だけを表示しています`
+          : `${c.rows.length} 個のオブジェクト`,
+        text: c.text,
+        textNote: c.truncated ? TEXT_NOTE : null,
+      };
+    case "message":
+      return { kind: "message", name, text: c.text };
+  }
 }
 
 function progressLabel(state: State): string {
@@ -214,8 +299,7 @@ export function viewModel(state: State): ViewModel {
     path = p ? `${p}/` : `${pkg.name}`;
   }
 
-  const preview =
-    pkg && state.preview?.url ? { url: state.preview.url, name: pkg.nodes[state.preview.id]?.name ?? "" } : null;
+  const preview = pkg ? { width: state.previewWidth, body: previewBody(state, pkg) } : null;
 
   let percent: number | null = null;
   const p = state.progress;
@@ -249,7 +333,7 @@ export function viewModel(state: State): ViewModel {
       canReveal: state.destDraft.trim() !== "",
       packageFolder: state.settings.packageFolder,
     },
-    tree: pkg ? { rows: treeRows(state, pkg), width: state.treeWidth, dragEnabled: ready } : null,
+    tree: pkg ? treeView(state, pkg, ready) : null,
     list,
     preview,
     progress: busy ? { label: progressLabel(state), percent, cancelling: state.cancelling } : null,

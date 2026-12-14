@@ -80,3 +80,20 @@ export function kindKeys(pkg: Pkg): string[] {
   for (const n of pkg.nodes) set.add(kindKey(n));
   return [...set];
 }
+
+/** `id` の下のフォルダー（並びは children と同じ） */
+export function folderChildren(pkg: Pkg, id: number): number[] {
+  return pkg.children[id].filter((c) => pkg.nodes[c].dir);
+}
+
+/** 左のツリーに見えているフォルダー（上から順。開いているフォルダーの中だけをたどる） */
+export function visibleTree(pkg: Pkg, expanded: number[]): { id: number; depth: number }[] {
+  const open = new Set(expanded);
+  const out: { id: number; depth: number }[] = [];
+  const walk = (id: number, depth: number) => {
+    out.push({ id, depth });
+    if (open.has(id)) for (const c of folderChildren(pkg, id)) walk(c, depth + 1);
+  };
+  walk(ROOT, 0);
+  return out;
+}

@@ -105,6 +105,8 @@ pub fn run() {
                 temp_dir,
                 next_id: AtomicU64::new(1),
                 kinds: Mutex::new(HashMap::new()),
+                preview_job: Mutex::new(None),
+                previews: Mutex::new(Default::default()),
                 updater: updater.clone(),
             });
             update::Updater::spawn_checks(app.handle().clone(), updater);

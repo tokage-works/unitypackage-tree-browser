@@ -46,9 +46,24 @@ export function App() {
         {vm.tree && vm.list ? (
           <>
             <TreePane props={vm.tree} onEvent={dispatch} />
-            <Splitter width={vm.tree.width} onEvent={dispatch} />
+            <Splitter
+              width={vm.tree.width}
+              side="left"
+              toEvent={(width) => ({ type: "treeResized", width })}
+              onEvent={dispatch}
+            />
             <FileList props={vm.list} onEvent={dispatch} />
-            {vm.preview && <PreviewPane props={vm.preview} />}
+            {vm.preview && (
+              <>
+                <Splitter
+                  width={vm.preview.width}
+                  side="right"
+                  toEvent={(width) => ({ type: "previewResized", width })}
+                  onEvent={dispatch}
+                />
+                <PreviewPane props={vm.preview} onEvent={dispatch} />
+              </>
+            )}
           </>
         ) : (
           <EmptyState starting={vm.phase === "starting" || vm.phase === "opening"} onEvent={dispatch} />

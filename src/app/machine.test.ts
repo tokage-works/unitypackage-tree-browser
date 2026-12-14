@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { type Event, initialState, type State, transition } from "./machine";
+import { type Event, initialState, PREVIEW_DELAY, type State, transition } from "./machine";
 import type { ExtractRequest, NodeDto, PackageDto } from "./types";
-import { formatSize, versionLabel } from "./viewmodel";
+import { formatSize, versionLabel, viewModel } from "./viewmodel";
 
 function node(parent: number, name: string, dir: boolean, extra: Partial<NodeDto> = {}): NodeDto {
   return { parent, name, dir, size: dir ? 0 : 100, files: dir ? 0 : 1, guid: "", meta: true, preview: false, mtime: 0, ...extra };
@@ -98,11 +98,65 @@ describe("選ぶ", () => {
     expect(s.focus).toBe(8); // face9 が face10 より先
   });
 
-  it("プレビューのある1つを選ぶと取りに行く", () => {
-    const r = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 5, ctrl: false, shift: false });
-    expect(r.effects).toContainEqual({ type: "loadPreview", packageId: 7, id: 5 });
-    const s = transition(r.state, { type: "previewLoaded", id: 5, url: "data:x" }).state;
-    expect(s.preview).toEqual({ id: 5, url: "data:x" });
+  it("ファイルを1つ選ぶと、少し待ってからプレビューを読む", () => {
+    const r = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 4, ctrl: false, shift: false });
+    expect(r.effects).toContainEqual({ type: "previewTimer", id: 4, ms: PREVIEW_DELAY });
+    expect(r.effects).not.toContainEqual(expect.objectContaining({ type: "loadPreview" }));
+    const t = transition(r.state, { type: "previewTimerFired", id: 4 });
+    expect(t.effects).toEqual([{ type: "loadPreview", packageId: 7, id: 4 }]);
+    const content = { kind: "text" as const, text: "hello", truncated: false };
+    const s = transition(t.state, { type: "previewLoaded", id: 4, content }).state;
+    expect(s.preview).toEqual({ id: 4, status: "done", content });
+    expect(viewModel(s).preview?.body).toEqual({ kind: "text", name: "body.fbx", text: "hello", note: null });
+  });
+
+  it("待っている間に選び直したら、前のものは読まない", () => {
+    let s = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 4, ctrl: false, shift: false }).state;
+    s = run(s, { type: "listKey", key: "down", shift: false, page: 1 }).state;
+    expect(s.preview?.id).toBe(5);
+    expect(transition(s, { type: "previewTimerFired", id: 4 }).effects).toEqual([]);
+    // 遅れて届いた前の結果も捨てる
+    const late = transition(s, { type: "previewLoaded", id: 4, content: { kind: "message", text: "x" } }).state;
+    expect(late.preview).toEqual({ id: 5, status: "waiting", content: null });
+  });
+
+  it("Prefab は構成を出し、テキストに切り替えられる（切り替えは次のファイルにも残る）", () => {
+    let s = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 4, ctrl: false, shift: false }).state;
+    s = transition(s, { type: "previewTimerFired", id: 4 }).state;
+    const content = {
+      kind: "outline" as const,
+      rows: [
+        { depth: 0, name: "Root", components: ["MeshFilter", "Spinner"], active: true, prefab: false, source: null },
+        { depth: 1, name: "", components: [], active: false, prefab: false, source: null },
+        { depth: 1, name: "Chair", components: ["BoxCollider"], active: true, prefab: true, source: "Chair.prefab" },
+        { depth: 1, name: "Lost", components: [], active: true, prefab: true, source: null },
+      ],
+      rowsTruncated: false,
+      text: "%YAML 1.1",
+      truncated: true,
+    };
+    s = transition(s, { type: "previewLoaded", id: 4, content }).state;
+    const body = viewModel(s).preview?.body;
+    expect(body).toMatchObject({ kind: "outline", mode: "outline", note: "4 個のオブジェクト" });
+    if (body?.kind !== "outline") throw new Error("構成になっていない");
+    expect(body.rows).toEqual([
+      { depth: 0, name: "Root", detail: "MeshFilter · Spinner", inactive: false, prefab: false },
+      { depth: 1, name: "（名前なし）", detail: "", inactive: true, prefab: false },
+      { depth: 1, name: "Chair", detail: "Prefab：Chair.prefab · BoxCollider", inactive: false, prefab: true },
+      { depth: 1, name: "Lost", detail: "Prefab：パッケージにありません", inactive: false, prefab: true },
+    ]);
+    s = transition(s, { type: "previewModeChanged", mode: "text" }).state;
+    expect(viewModel(s).preview?.body).toMatchObject({ mode: "text", text: "%YAML 1.1", textNote: "先頭の 512 KB だけを表示しています" });
+    s = run(s, { type: "listKey", key: "down", shift: false, page: 1 }).state;
+    expect(s.previewMode).toBe("text");
+  });
+
+  it("フォルダーや複数を選んだら、プレビューは案内だけ", () => {
+    let s = run(opened(), { type: "rowClicked", id: 2, ctrl: false, shift: false }).state;
+    expect(s.preview).toBeNull();
+    expect(viewModel(s).preview?.body).toEqual({ kind: "hint", text: "フォルダーです" });
+    s = run(s, { type: "rowClicked", id: 6, ctrl: true, shift: false }).state;
+    expect(viewModel(s).preview?.body).toEqual({ kind: "hint", text: "2 個を選んでいます" });
   });
 
   it("フォルダーを Enter で開き、Backspace で戻る", () => {
@@ -311,5 +365,61 @@ describe("表示", () => {
     expect(versionLabel("0.1.0", { version: "0.1.0", builtAt: 0, commit: "abc1234", dirty: true })).toMatch(
       /^v0\.1\.0 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · abc1234（未コミットの変更あり）$/,
     );
+  });
+});
+
+describe("ツリーのキー操作", () => {
+  const key = (k: "up" | "down" | "left" | "right" | "home" | "end" | "pageUp" | "pageDown"): Event => ({
+    type: "treeKey",
+    key: k,
+    page: 10,
+  });
+
+  it("上下で見えているフォルダーを移る", () => {
+    // 開いた直後は Assets（1）で、Assets 自体は閉じている。見えているのは pkg・Assets
+    let s = opened();
+    expect(s.folder).toBe(1);
+    s = transition(s, key("down")).state;
+    expect(s.folder).toBe(1);
+    s = run(s, { type: "treeToggleClicked", id: 1 }, key("down")).state;
+    expect(s.folder).toBe(2);
+    s = transition(s, key("down")).state;
+    expect(s.folder).toBe(2); // Chara は閉じているので、その下へは行かない
+    s = transition(s, key("home")).state;
+    expect(s.folder).toBe(0);
+    s = transition(s, key("end")).state;
+    expect(s.folder).toBe(2);
+    s = transition(s, key("pageUp")).state;
+    expect(s.folder).toBe(0);
+  });
+
+  it("右で開き、もう一度右で最初の子へ。左で閉じ、もう一度左で親へ", () => {
+    let s = run(opened(), key("right")).state;
+    expect(s.expanded).toContain(1);
+    expect(s.folder).toBe(1);
+    s = run(s, key("right")).state;
+    expect(s.folder).toBe(2);
+    s = run(s, key("right"), key("right")).state;
+    expect(s.folder).toBe(3);
+    s = transition(s, key("left")).state;
+    expect(s.folder).toBe(2); // Tex には子が無いので親へ
+    s = transition(s, key("left")).state;
+    expect(s.expanded).not.toContain(2);
+    expect(s.folder).toBe(2);
+    s = transition(s, key("left")).state;
+    expect(s.folder).toBe(1);
+  });
+
+  it("子の無いフォルダーで右を押しても何も起きない", () => {
+    const s = run(opened(), { type: "treeNodeClicked", id: 3 }).state;
+    const r = transition(s, key("right"));
+    expect(r.state).toBe(s);
+  });
+
+  it("今のフォルダーが閉じた中に隠れていたら、見えている祖先から動く", () => {
+    let s = run(opened(), { type: "treeNodeClicked", id: 3 }, { type: "treeToggleClicked", id: 1 }).state;
+    expect(s.folder).toBe(3);
+    s = transition(s, key("up")).state;
+    expect(s.folder).toBe(0);
   });
 });

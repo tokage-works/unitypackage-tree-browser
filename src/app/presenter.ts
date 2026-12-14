@@ -77,10 +77,13 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
     case "loadKinds":
       api.fileKinds(effect.keys).then((kinds) => dispatch({ type: "kindsLoaded", kinds }), failed);
       return;
+    case "previewTimer":
+      setTimeout(() => dispatch({ type: "previewTimerFired", id: effect.id }), effect.ms);
+      return;
     case "loadPreview":
       api.preview(effect.packageId, effect.id).then(
-        (url) => dispatch({ type: "previewLoaded", id: effect.id, url }),
-        () => dispatch({ type: "previewLoaded", id: effect.id, url: null }),
+        (content) => dispatch({ type: "previewLoaded", id: effect.id, content }),
+        (e) => dispatch({ type: "previewFailed", id: effect.id, message: message(e) }),
       );
       return;
     case "pickPackage":

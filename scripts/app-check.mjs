@@ -102,11 +102,11 @@ try {
   await dispatch({ type: "extractAllClicked" });
   s = await until((s) => s.phase === "ready" && s.extracting === null);
   check(s.modal.type === "none", "すべて展開はぶつからない");
-  check(/^140 個/.test(s.notices.at(-1)?.text ?? ""), `ファイル60＋.meta 60＋フォルダの .meta 20（${s.notices.at(-1)?.text}）`);
+  check(/^143 個/.test(s.notices.at(-1)?.text ?? ""), `ファイル63（readme・prefab・cs を含む）＋.meta 60＋フォルダの .meta 20（${s.notices.at(-1)?.text}）`);
   // もう一度すべて展開 → 確認 → 上書き
   await dispatch({ type: "extractAllClicked" });
   s = await until((s) => s.phase === "ready" && s.modal.type === "conflict");
-  check(s.modal.count === 140, `上書きの確認（${s.modal.count}）`);
+  check(s.modal.count === 143, `上書きの確認（${s.modal.count}）`);
   await dispatch({ type: "conflictChosen", choice: "overwrite" });
   s = await until((s) => s.phase === "ready" && s.modal.type === "none" && s.extracting === null);
   check(s.notices.filter((n) => n.kind === "info").length === 1, "完了の知らせは最新の1つだけ");
@@ -142,6 +142,60 @@ try {
       })
     : [];
   check(written.length === s.pkg.children[dragged].length, `ツリーのフォルダーを中身ごと書き出す（${written.length} 個）`);
+
+  // プレビュー：テキストは中身を、png はそのまま画像で出す
+  await dispatch({ type: "filterChanged", text: "" });
+  s = await state();
+  const sampleId = s.pkg.nodes.findIndex((n) => n.name === "Sample");
+  const lastFolder = s.pkg.children[sampleId].at(-1);
+  await dispatch({ type: "treeNodeClicked", id: lastFolder });
+  s = await state();
+  const readme = s.pkg.children[lastFolder].find((i) => s.pkg.nodes[i].name === "readme.txt");
+  await dispatch({ type: "rowClicked", id: readme, ctrl: false, shift: false });
+  s = await until((s) => s.preview?.status === "done");
+  check(s.preview.content.kind === "text" && s.preview.content.text.includes("日本語のテキスト"), "プレビュー：テキストの中身");
+  await sleep(100);
+  check((await text(".preview__text")).includes("サンプルの説明です"), "プレビュー：テキストを欄に出す");
+  await page.shot(join(outDir, "8-preview.png"));
+  const png = s.pkg.children[lastFolder].find((i) => s.pkg.nodes[i].name.endsWith(".png"));
+  await dispatch({ type: "rowClicked", id: png, ctrl: false, shift: false });
+  s = await until((s) => s.preview?.id === png && s.preview.status === "done");
+  check(s.preview.content.kind === "image" && s.preview.content.url.startsWith("data:image/png;base64,"), "プレビュー：png は画像で出す");
+  // Prefab は構成を出す（日本語の名前、スクリプトの名前）。テキストにも切り替えられる
+  const chair = s.pkg.children[lastFolder].find((i) => s.pkg.nodes[i].name === "Chair.prefab");
+  await dispatch({ type: "rowClicked", id: chair, ctrl: false, shift: false });
+  s = await until((s) => s.preview?.id === chair && s.preview.status === "done");
+  const outlineRows = s.preview.content.rows ?? [];
+  check(
+    s.preview.content.kind === "outline" && outlineRows.map((r) => `${r.depth}:${r.name}`).join(",") === "0:Chair,1:座面",
+    `プレビュー：Prefab の構成（${outlineRows.map((r) => r.name).join(",")}）`,
+  );
+  check(JSON.stringify(outlineRows[1]?.components) === '["Spinner"]', `プレビュー：スクリプトの名前（${JSON.stringify(outlineRows[1]?.components)}）`);
+  await sleep(100);
+  check((await text(".outline")).includes("座面"), "プレビュー：構成を欄に出す");
+  await page.shot(join(outDir, "9-outline.png"));
+  await page.run("[...document.querySelectorAll('.preview__mode')].find((b) => b.textContent === 'テキスト').click()");
+  await sleep(100);
+  check((await text(".preview__text")).includes("m_Component"), "プレビュー：テキストに切り替える");
+  await dispatch({ type: "previewModeChanged", mode: "outline" });
+
+  // ツリーのキー操作：上で前のフォルダー、左で親へ、右で開いて最初の子へ
+  await page.run("document.querySelector('.tree').focus()");
+  const treeKey = (key) =>
+    page.run(`document.querySelector('.tree').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true }))`);
+  await treeKey("ArrowUp");
+  s = await state();
+  check(s.folder === s.pkg.children[sampleId].at(-2), `ツリー：上で前のフォルダーへ（${name(s.folder)}）`);
+  await treeKey("ArrowLeft");
+  s = await state();
+  check(s.folder === sampleId, `ツリー：左で親へ（${name(s.folder)}）`);
+  await treeKey("ArrowLeft");
+  s = await state();
+  check(!s.expanded.includes(sampleId), "ツリー：もう一度左で閉じる");
+  await treeKey("ArrowRight");
+  await treeKey("ArrowRight");
+  s = await state();
+  check(s.folder === s.pkg.children[sampleId][0], `ツリー：右で開いて最初の子へ（${name(s.folder)}）`);
 
   // バージョン情報
   await dispatch({ type: "filterChanged", text: "" });

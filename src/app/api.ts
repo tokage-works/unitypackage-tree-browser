@@ -13,6 +13,7 @@ import type {
   FileKind,
   ShellMenu,
   PackageDto,
+  PreviewContent,
   Progress,
   Settings,
 } from "./types";
@@ -35,7 +36,7 @@ export const api = {
   startDrag: (request: DragRequest) => call<DragOutcome>("start_drag", { request }),
   openItem: (packageId: number, id: number) => call<void>("open_item", { packageId, id }),
   reveal: (path: string) => call<void>("reveal", { path }),
-  preview: (packageId: number, id: number) => call<string | null>("preview", { packageId, id }),
+  preview: (packageId: number, id: number) => call<PreviewContent>("preview", { packageId, id }),
   fileKinds: (exts: string[]) => call<FileKind[]>("file_kinds", { exts }),
   pickPackage: () => call<string | null>("pick_package"),
   pickDest: (current: string) => call<string | null>("pick_dest", { current }),

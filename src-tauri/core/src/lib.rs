@@ -7,10 +7,12 @@
 //! - `preview.png`：Unity が作ったプレビュー（無いこともある）
 //!
 //! gzip は途中から読めないので、開くとき（[`reader::scan`]）は1回通して索引だけを作る。
-//! 展開（[`extract::extract`]）のたびに、頭から読み直して要るものだけを書き出す。
+//! 展開（[`extract::extract`]）やプレビュー（[`preview::load`]）のたびに、頭から読み直して要るものだけを取り出す。
 
 pub mod error;
 pub mod extract;
+pub mod outline;
+pub mod preview;
 pub mod reader;
 pub mod sanitize;
 pub mod tree;

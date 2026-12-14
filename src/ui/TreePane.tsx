@@ -1,21 +1,52 @@
 import { useEffect, useRef } from "react";
-import type { Event } from "../app/machine";
+import type { Event, TreeKey } from "../app/machine";
 import type { ViewModel } from "../app/viewmodel";
 import { DRAG_THRESHOLD } from "./drag";
+
+const ROW = 22;
+
+const KEYS: Record<string, TreeKey> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  Home: "home",
+  End: "end",
+  PageUp: "pageUp",
+  PageDown: "pageDown",
+};
 
 /** 左のフォルダーのツリー。行をつかんで動かすと、そのフォルダーを中身ごとドラッグで取り出す */
 export function TreePane({ props, onEvent }: { props: NonNullable<ViewModel["tree"]>; onEvent: (e: Event) => void }) {
   const press = useRef<{ id: number; x: number; y: number } | null>(null);
+  const body = useRef<HTMLDivElement>(null);
 
   // ドラッグを受け付けない間は、押した印を捨てる（ドラッグが終わっても、ボタンを離した知らせが来ないことがある）
   useEffect(() => {
     if (!props.dragEnabled) press.current = null;
   }, [props.dragEnabled]);
 
+  // 今のフォルダーの行が見えるようにする
+  useEffect(() => {
+    body.current?.querySelector(".tree__row.is-current")?.scrollIntoView({ block: "nearest" });
+  }, [props.currentIndex]);
+
   return (
-    <div className="tree" style={{ width: props.width }}>
+    <div
+      className="tree"
+      style={{ width: props.width }}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.ctrlKey || e.altKey) return;
+        const key = KEYS[e.key];
+        if (!key) return;
+        e.preventDefault();
+        const page = Math.max(1, Math.floor((body.current?.clientHeight ?? ROW) / ROW) - 1);
+        onEvent({ type: "treeKey", key, page });
+      }}
+    >
       <div className="pane-title">フォルダー</div>
-      <div className="tree__body">
+      <div className="tree__body" ref={body}>
         {props.rows.map((r) => (
           <div
             key={r.id}

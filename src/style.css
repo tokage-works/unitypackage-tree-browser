@@ -340,6 +340,7 @@ img {
   flex-direction: column;
   flex: none;
   min-width: 0;
+  outline: none;
 }
 
 .tree__body {
@@ -364,6 +365,11 @@ img {
 
 .tree__row.is-current {
   background: var(--select);
+}
+
+.tree:focus .tree__row.is-current {
+  outline: 1px dotted var(--muted);
+  outline-offset: -2px;
 }
 
 .tree__toggle {
@@ -485,28 +491,129 @@ img {
 
 /* プレビュー */
 .preview {
-  width: 200px;
   flex: none;
-  border-left: 1px solid var(--line);
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
-.preview__body {
+.preview__name {
+  padding: 4px 8px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.preview__hint {
+  padding: 16px 8px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.preview__image {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   padding: 8px;
   text-align: center;
 }
 
-.preview__body img {
+.preview__image img {
   max-width: 100%;
   image-rendering: auto;
   background: repeating-conic-gradient(#eee 0% 25%, #fff 0% 50%) 50% / 16px 16px;
 }
 
-.preview__name {
-  margin-top: 6px;
-  word-break: break-all;
+.preview__caption {
+  padding: 4px 8px;
   color: var(--muted);
+}
+
+.preview__text {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  font-family: "Cascadia Mono", Consolas, "BIZ UDGothic", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  tab-size: 4;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* シーン・Prefab：構成とテキストの切り替え */
+.preview__modes {
+  display: flex;
+  gap: 0;
+  padding: 6px 8px 0;
+}
+
+.preview__mode {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 2px 12px;
+  cursor: default;
+}
+
+.preview__mode + .preview__mode {
+  border-left: none;
+}
+
+.preview__mode:first-child {
+  border-radius: 3px 0 0 3px;
+}
+
+.preview__mode:last-child {
+  border-radius: 0 3px 3px 0;
+}
+
+.preview__mode:hover:not(.is-on) {
+  background: var(--hover);
+}
+
+.preview__mode.is-on {
+  background: var(--select);
+  border-color: var(--select-line);
+}
+
+/* シーン・Prefab の構成（GameObject の親子） */
+.outline {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 0 8px;
+}
+
+.outline__row {
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-right: 8px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.outline__row.is-inactive {
+  opacity: 0.5;
+}
+
+.outline__name {
+  overflow-wrap: anywhere;
+}
+
+/* 入れ子の Prefab は、Unity の Hierarchy と同じく青で出す */
+.outline__name.is-prefab {
+  color: var(--accent);
+}
+
+.outline__detail {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 
 /* 開いていないとき */

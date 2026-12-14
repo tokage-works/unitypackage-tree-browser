@@ -67,3 +67,7 @@ npm run probe -- <unitypackage> [展開先]   # 読み込みと展開の時間�
 npm run notices     # THIRD-PARTY-NOTICES.md を作り直す（cargo-about を使う）
 npm run release:local   # 配布物（Velopack の Setup・Portable.zip・exe 単体）を out\release\ に作る
 ```
+
+## ライセンス
+
+MIT License（[LICENSE](LICENSE)）。配布物に含まれる第三者のソフトウェアのライセンスは [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) にあります。

@@ -56,6 +56,32 @@ try {
     throw new Error("待ちきれませんでした");
   };
   const text = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? ""`);
+  // 3D の canvas に、橙（座面のテクスチャ）・青（Blue.mat）の点がいくつあるか。
+  // WebGL の canvas は読み出せないので、画面写真を page の中で画像にして数える
+  const colors = async () => {
+    const png = await page.capture();
+    if (!png) return { orange: 0, blue: 0 };
+    return page.run(`(async () => {
+      const r = document.querySelector('.model canvas')?.getBoundingClientRect();
+      if (!r) return { orange: 0, blue: 0 };
+      const img = new Image();
+      img.src = 'data:image/png;base64,${png}';
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)).data;
+      let orange = 0, blue = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const [R, G, B] = [d[i], d[i + 1], d[i + 2]];
+        if (R > G + 30 && G > B + 20) orange++;
+        else if (B > R + 60 && B > G + 20) blue++;
+      }
+      return { orange, blue };
+    })()`);
+  };
 
   check(windowTitle(pid) === "UnityPackage Tree Browser", "ウィンドウのタイトル");
   const version = await text(".status__version");
@@ -102,11 +128,11 @@ try {
   await dispatch({ type: "extractAllClicked" });
   s = await until((s) => s.phase === "ready" && s.extracting === null);
   check(s.modal.type === "none", "すべて展開はぶつからない");
-  check(/^145 個/.test(s.notices.at(-1)?.text ?? ""), `ファイル65（readme・prefab・cs・obj・fbx を含む）＋.meta 60＋フォルダの .meta 20（${s.notices.at(-1)?.text}）`);
+  check(/^148 個/.test(s.notices.at(-1)?.text ?? ""), `ファイル68（readme・prefab・cs・obj・fbx・mat 2・tga を含む）＋.meta 60＋フォルダの .meta 20（${s.notices.at(-1)?.text}）`);
   // もう一度すべて展開 → 確認 → 上書き
   await dispatch({ type: "extractAllClicked" });
   s = await until((s) => s.phase === "ready" && s.modal.type === "conflict");
-  check(s.modal.count === 145, `上書きの確認（${s.modal.count}）`);
+  check(s.modal.count === 148, `上書きの確認（${s.modal.count}）`);
   await dispatch({ type: "conflictChosen", choice: "overwrite" });
   s = await until((s) => s.phase === "ready" && s.modal.type === "none" && s.extracting === null);
   check(s.notices.filter((n) => n.kind === "info").length === 1, "完了の知らせは最新の1つだけ");
@@ -174,13 +200,17 @@ try {
     JSON.stringify(outlineRows[1]?.components) === '["MeshFilter","MeshRenderer","Spinner"]',
     `プレビュー：スクリプトの名前（${JSON.stringify(outlineRows[1]?.components)}）`,
   );
+  // はじめは 3D で出す
+  check(s.preview.content.scene.status !== "idle", `プレビュー：Prefab ははじめから 3D（${s.preview.content.scene.status}）`);
+  check(await page.run("document.querySelector('.preview__mode.is-on')?.textContent === '3D'"), "プレビュー：3D のボタンが選ばれている");
+  await page.run("[...document.querySelectorAll('.preview__mode')].find((b) => b.textContent === '構成').click()");
   await sleep(100);
   check((await text(".outline")).includes("座面"), "プレビュー：構成を欄に出す");
   await page.shot(join(outDir, "9-outline.png"));
   await page.run("[...document.querySelectorAll('.preview__mode')].find((b) => b.textContent === 'テキスト').click()");
   await sleep(100);
   check((await text(".preview__text")).includes("m_Component"), "プレビュー：テキストに切り替える");
-  // 3D：座面（Unity の Cube）と背もたれ（Cube.fbx を置いたもの）を組み立てて描く
+  // 3D に戻す：座面（Unity の Cube）と背もたれ（Cube.fbx を置いたもの）を組み立てて描く
   await page.run("[...document.querySelectorAll('.preview__mode')].find((b) => b.textContent === '3D').click()");
   s = await until((s) => {
     const scene = s.preview?.content?.scene;
@@ -192,7 +222,10 @@ try {
     `プレビュー：Prefab を 3D で組み立てる（${scene.status === "ready" ? JSON.stringify(scene.stats) : scene.text}）`,
   );
   check(await page.run("!!document.querySelector('.model canvas')"), "プレビュー：Prefab の canvas");
-  await sleep(200);
+  // 色：座面は Wood.mat（橙のテクスチャ、tga）、背もたれは Cube.fbx の中の材質と同じ名前の Blue.mat
+  await sleep(600);
+  const painted = await colors();
+  check(painted.orange > 500 && painted.blue > 500, `プレビュー：Prefab に .mat の色とテクスチャを付ける（${JSON.stringify(painted)}）`);
   await page.shot(join(outDir, "11-prefab-3d.png"));
   await dispatch({ type: "previewModeChanged", mode: "outline" });
 
@@ -204,6 +237,11 @@ try {
     const c = s.preview.content;
     check(c.kind === "model" && c.stats.meshes === 1 && c.stats.triangles === 12, `プレビュー：${file} を 3D で描く（${c.kind === "model" ? JSON.stringify(c.stats) : c.text}）`);
     check(await page.run("!!document.querySelector('.model canvas')"), `プレビュー：${file} の canvas`);
+    if (file === "Cube.fbx") {
+      await sleep(200);
+      const c = await colors();
+      check(c.blue > 500, `プレビュー：Cube.fbx の中の材質と同じ名前の .mat で色を付ける（${JSON.stringify(c)}）`);
+    }
   }
   await sleep(200);
   await page.shot(join(outDir, "10-model.png"));

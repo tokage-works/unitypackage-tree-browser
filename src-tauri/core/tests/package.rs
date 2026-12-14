@@ -441,22 +441,49 @@ fn prefab_を_3d_用に組み立てる() {
     use uptb_core::preview::{self, Content};
     use uptb_core::scene::{self, OutShape};
     // Unity の Cube を持つ GameObject と、body.fbx を置いたもの（根元を y 2 へ）
-    let prefab = "--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 4}\n  - component: {fileID: 33}\n  - component: {fileID: 23}\n  m_Name: Box\n  m_IsActive: 1\n--- !u!4 &4\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalPosition: {x: 1, y: 0, z: 0}\n  m_Father: {fileID: 0}\n--- !u!33 &33\nMeshFilter:\n  m_GameObject: {fileID: 1}\n  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n--- !u!23 &23\nMeshRenderer:\n  m_GameObject: {fileID: 1}\n  m_Enabled: 1\n--- !u!1001 &9\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 4}\n    m_Modifications:\n    - target: {fileID: -8679921383154817045, guid: cccc, type: 3}\n      propertyPath: m_LocalPosition.y\n      value: 2\n      objectReference: {fileID: 0}\n    m_RemovedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: cccc, type: 3}\n";
+    let prefab = "--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 4}\n  - component: {fileID: 33}\n  - component: {fileID: 23}\n  m_Name: Box\n  m_IsActive: 1\n--- !u!4 &4\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalPosition: {x: 1, y: 0, z: 0}\n  m_Father: {fileID: 0}\n--- !u!33 &33\nMeshFilter:\n  m_GameObject: {fileID: 1}\n  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n--- !u!23 &23\nMeshRenderer:\n  m_GameObject: {fileID: 1}\n  m_Enabled: 1\n  m_Materials:\n  - {fileID: 2100000, guid: abab, type: 2}\n--- !u!1001 &9\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 4}\n    m_Modifications:\n    - target: {fileID: -8679921383154817045, guid: cccc, type: 3}\n      propertyPath: m_LocalPosition.y\n      value: 2\n      objectReference: {fileID: 0}\n    m_RemovedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: cccc, type: 3}\n";
     let w = Work::new("scene");
     let mut specs = sample();
+    // 赤い材質（テクスチャは face.png）
+    let red = "--- !u!21 &2100000\nMaterial:\n  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: dddd, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    m_Colors:\n    - _Color: {r: 1, g: 0, b: 0, a: 1}\n";
     specs.push(f("pppp", "Assets/Box.prefab", prefab.as_bytes()));
+    specs.push(f("abab", "Assets/Red.mat", red.as_bytes()));
     let pkg = w.package(&specs);
-    let lookup = |g: &str| match g {
-        "cccc" => Some(("body.fbx".to_owned(), 3)),
-        "pppp" => Some(("Box.prefab".to_owned(), prefab.len() as u64)),
-        _ => None,
-    };
+    struct Files(usize, usize);
+    impl scene::Index for Files {
+        fn file(&self, g: &str) -> Option<(String, u64)> {
+            Some(match g {
+                "cccc" => ("body.fbx".to_owned(), 3),
+                "dddd" => ("face.png".to_owned(), 8),
+                "pppp" => ("Box.prefab".to_owned(), self.0 as u64),
+                "abab" => ("Red.mat".to_owned(), self.1 as u64),
+                _ => return None,
+            })
+        }
+        fn material_named(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+    }
+    let index = Files(prefab.len(), red.len());
     let no = AtomicBool::new(false);
-    let s = scene::assemble(&pkg, "pppp", &lookup, &no)
-        .unwrap()
-        .unwrap();
+    let s = scene::assemble(&pkg, "pppp", &index, &no).unwrap().unwrap();
     assert_eq!(s.nodes.len(), 2);
-    assert_eq!(s.nodes[0].shape, Some(OutShape::Builtin("cube")));
+    assert_eq!(
+        s.nodes[0].shape,
+        Some(OutShape::Builtin {
+            name: "cube",
+            materials: vec![Some(0)]
+        })
+    );
+    assert_eq!(s.materials.len(), 1);
+    assert_eq!(s.materials[0].color, [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(s.materials[0].texture, Some(0));
+    assert_eq!(s.textures[0].mime, "image/png");
+    assert_eq!(s.textures[0].bytes, b"PNG-face");
+    // fbx を1つ置いたもの
+    let m = scene::assemble_model(&pkg, "cccc", &index, &no).unwrap();
+    assert_eq!(m.nodes.len(), 1);
+    assert_eq!(m.assets[0].bytes, b"FBX");
     assert_eq!(s.nodes[0].local.position, [1.0, 0.0, 0.0]);
     assert_eq!(s.nodes[1].parent, Some(0));
     assert_eq!(s.nodes[1].local.position, [0.0, 2.0, 0.0]);
@@ -481,7 +508,7 @@ fn prefab_を_3d_用に組み立てる() {
     assert_eq!(shapes, 2);
     // 中止できる
     assert!(matches!(
-        scene::assemble(&pkg, "pppp", &lookup, &AtomicBool::new(true)),
+        scene::assemble(&pkg, "pppp", &index, &AtomicBool::new(true)),
         Err(Error::Cancelled)
     ));
 }

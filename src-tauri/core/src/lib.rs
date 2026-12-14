@@ -11,6 +11,7 @@
 
 pub mod error;
 pub mod extract;
+pub mod material;
 pub mod outline;
 pub mod preview;
 pub mod reader;

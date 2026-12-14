@@ -1,22 +1,32 @@
-// 3D の形を作る。fbx・obj は1つのファイルを、シーン・Prefab は Rust（commands.rs の preview_scene）がまとめたものを組み立てる。
+// 3D の形を作る。Rust（commands.rs の preview_scene・preview_model）がまとめたシーンを組み立てる。
+// fbx・obj を1つ見せるときも、それ1つを置いたシーンとして届く。
 // ModelView と一緒に、3D を初めて見せるときにだけ読み込む。
 //
 // Unity は左手系、three.js は右手系なので、Unity の位置・向きは x を反転して当てる
 // （fbx の頂点は、Unity が取り込むときに x を反転するので、ファイルのまま使えば合う）。
+//
+// 色は .mat の色とメインのテクスチャだけを使う（陰影の付け方は再現しない）。
+// テクスチャは描いたあとで読み、読めたものから足して描き直す。
 import {
+  BackSide,
   BoxGeometry,
   type BufferGeometry,
   CapsuleGeometry,
   CylinderGeometry,
+  DoubleSide,
+  FrontSide,
   Group,
   LoadingManager,
   type Material,
   Mesh,
+  MeshStandardMaterial,
   type Object3D,
   PlaneGeometry,
   PropertyBinding,
+  RepeatWrapping,
   SphereGeometry,
-  type Texture,
+  SRGBColorSpace,
+  Texture,
 } from "three";
 import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
@@ -27,15 +37,22 @@ import type { ModelFormat } from "../app/types";
 const BLANK =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
+/** 材質が分からないものの色 */
+const GRAY = 0xc3c8d0;
+
 export interface Built {
   object: Object3D;
   /** パッケージに無いなどで、出せなかった形の数 */
   missing: number;
-  /** 描いた物の外に持っていたもの（読んだモデルの元など）を片付ける */
+  /** パッケージに無い・読めない形式で、出せなかったテクスチャの数 */
+  missingTextures: number;
+  /** テクスチャを読み始める。読めるたびに redraw を呼ぶ */
+  start: (redraw: () => void) => void;
+  /** 描いた物と、持っていたもの（読んだモデルの元、材質、テクスチャ）を片付ける */
   dispose: () => void;
 }
 
-export function parseModel(format: ModelFormat, data: ArrayBuffer): Object3D {
+function parseModel(format: ModelFormat, data: ArrayBuffer): Object3D {
   const manager = new LoadingManager();
   // モデルが指すテクスチャ（外のファイル・埋め込み）は、どれも読みに行かない
   manager.setURLModifier(() => BLANK);
@@ -44,34 +61,57 @@ export function parseModel(format: ModelFormat, data: ArrayBuffer): Object3D {
     : new OBJLoader(manager).parse(new TextDecoder().decode(data));
 }
 
-export function disposeMaterial(m: Material) {
+function disposeMaterial(m: Material) {
   for (const v of Object.values(m)) {
     if (v && typeof v === "object" && (v as Texture).isTexture) (v as Texture).dispose();
   }
   m.dispose();
 }
 
+/** 材質の番号（スロットの順）。null は分からないもの */
+type Slots = (number | null)[];
+
 type Shape =
-  | { kind: "builtin"; name: string }
-  | { kind: "mesh"; asset: number; names: string[] }
+  | { kind: "builtin"; name: string; materials: Slots }
+  | { kind: "mesh"; asset: number; names: string[]; materials: Slots }
   | {
       kind: "model";
       asset: number;
       hidden: string[];
       overrides: { name: string; path: string; value: number }[];
+      renderers: { name: string; materials: Slots }[];
+      single: Slots;
     };
 
 /** commands.rs の SceneHeaderDto */
 interface SceneHeader {
   nodes: { parent: number; bone: string | null; t: number[]; shape: Shape | null }[];
-  assets: { format: ModelFormat; offset: number; length: number; useFileScale: boolean; globalScale: number }[];
+  assets: {
+    format: ModelFormat;
+    offset: number;
+    length: number;
+    useFileScale: boolean;
+    globalScale: number;
+    materials: { name: string; material: number }[];
+  }[];
+  materials: {
+    color: number[];
+    texture: number | null;
+    tiling: number[];
+    alpha: "opaque" | "cutout" | "blend";
+    cutoff: number;
+    side: "front" | "back" | "double";
+  }[];
+  textures: { mime: string; offset: number; length: number }[];
   missing: number;
+  missingTextures: number;
 }
 
-/** 読んだモデル。scale は Unity の単位（m）に直す倍率 */
+/** 読んだモデル。scale は Unity の単位（m）に直す倍率。byName はモデルの中の材質の名前 → 材質 */
 interface Template {
   object: Object3D;
   scale: number;
+  byName: Map<string, Material>;
 }
 
 const sanitize = (name: string) => PropertyBinding.sanitizeNodeName(name);
@@ -114,10 +154,19 @@ function builtinGeometry(name: string): BufferGeometry | null {
     case "plane":
       return new PlaneGeometry(10, 10).rotateX(-Math.PI / 2);
     case "quad":
-      return new PlaneGeometry(1, 1);
+      // Unity の Quad は -Z を向く（three.js の平面は +Z）
+      return new PlaneGeometry(1, 1).rotateY(Math.PI);
     default:
       return null;
   }
+}
+
+function meshesOf(root: Object3D): Mesh[] {
+  const all: Mesh[] = [];
+  root.traverse((o) => {
+    if ((o as Mesh).isMesh) all.push(o as Mesh);
+  });
+  return all;
 }
 
 /** モデルの中のメッシュを、名前の候補の順に探す。見つからず、メッシュが1つだけならそれ */
@@ -126,14 +175,11 @@ function findMesh(root: Object3D, names: string[]): Mesh | null {
     const o = root.getObjectByName(sanitize(n)) as Mesh | undefined;
     if (o?.isMesh) return o;
   }
-  const all: Mesh[] = [];
-  root.traverse((o) => {
-    if ((o as Mesh).isMesh) all.push(o as Mesh);
-  });
+  const all = meshesOf(root);
   return all.length === 1 ? all[0] : null;
 }
 
-/** preview_scene のバイト列（見出しの長さ・見出しの JSON・モデルの中身）から組み立てる */
+/** preview_scene のバイト列（見出しの長さ・見出しの JSON・モデルとテクスチャの中身）から組み立てる */
 export function buildScene(data: ArrayBuffer): Built {
   const length = new DataView(data).getUint32(0, true);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length))) as SceneHeader;
@@ -141,6 +187,38 @@ export function buildScene(data: ArrayBuffer): Built {
   let missing = header.missing;
 
   const owned: { dispose(): void }[] = [];
+  const gray = new MeshStandardMaterial({ color: GRAY, roughness: 0.8, metalness: 0, side: DoubleSide });
+  owned.push(gray);
+  const materials = header.materials.map((m) => {
+    // 描く面は .mat のとおり（Unity と左右が逆の座標でも、三角形の向きは変わらない）
+    const side = m.side === "double" ? DoubleSide : m.side === "back" ? BackSide : FrontSide;
+    const mat = new MeshStandardMaterial({ roughness: 0.8, metalness: 0, side });
+    mat.color.setRGB(m.color[0], m.color[1], m.color[2], SRGBColorSpace);
+    if (m.alpha === "blend") {
+      mat.transparent = true;
+      mat.opacity = m.color[3];
+      mat.depthWrite = false;
+    } else if (m.alpha === "cutout") {
+      mat.alphaTest = Math.max(m.cutoff, 0.001);
+    }
+    owned.push({ dispose: () => disposeMaterial(mat) });
+    return mat;
+  });
+  const material = (i: number | null | undefined) => (i == null ? undefined : materials[i]);
+  /** 両面を描く材質（テクスチャは元の材質と同じものを、読めたときに付ける） */
+  const doubles = new Map<MeshStandardMaterial, MeshStandardMaterial>();
+  const doubleSided = (m: MeshStandardMaterial) => {
+    if (m.side === DoubleSide) return m;
+    let d = doubles.get(m);
+    if (!d) {
+      d = m.clone();
+      d.side = DoubleSide;
+      doubles.set(m, d);
+      owned.push(d);
+    }
+    return d;
+  };
+
   const templates = new Map<number, Template | null>();
   const template = (i: number): Template | null => {
     if (templates.has(i)) return templates.get(i) ?? null;
@@ -150,18 +228,31 @@ export function buildScene(data: ArrayBuffer): Built {
       const object = parseModel(a.format, data.slice(body + a.offset, body + a.offset + a.length));
       // fbx の単位（UnitScaleFactor は 1 単位が何 cm か）を m に直す
       const unit = a.format === "fbx" && a.useFileScale ? (Number(object.userData.unitScaleFactor) || 1) / 100 : 1;
-      t = { object, scale: unit * (a.globalScale || 1) };
-      object.traverse((o) => {
-        const m = o as Mesh;
-        if (!m.isMesh) return;
+      const byName = new Map<string, Material>();
+      for (const n of a.materials) {
+        const m = material(n.material);
+        if (m) byName.set(n.name, m);
+      }
+      t = { object, scale: unit * (a.globalScale || 1), byName };
+      for (const m of meshesOf(object)) {
         owned.push(m.geometry);
         for (const mat of [m.material].flat()) owned.push({ dispose: () => disposeMaterial(mat) });
-      });
+      }
     } catch {
       t = null;
     }
     templates.set(i, t);
     return t;
+  };
+
+  /**
+   * メッシュの材質を決める。スロットごとに、指定（slots）・モデルの中の材質と同じ名前の .mat・灰色の順。
+   * `original` は読んだモデルでの材質（名前を引くため）
+   */
+  const paint = (mesh: Mesh, original: Material | Material[], slots: Slots, byName?: Map<string, Material>) => {
+    const list = [original].flat();
+    const chosen = list.map((m, k) => material(slots[k]) ?? byName?.get(m.name) ?? gray);
+    mesh.material = Array.isArray(original) ? chosen : chosen[0];
   };
 
   const root = new Group();
@@ -196,13 +287,16 @@ export function buildScene(data: ArrayBuffer): Built {
       const g = builtinGeometry(s.name);
       if (g) {
         owned.push(g);
-        node.add(new Mesh(g));
+        const m = material(s.materials[0]) ?? gray;
+        // 板（Quad・Plane）は裏から見ても消えないよう、両面を描く
+        node.add(new Mesh(g, s.name === "quad" || s.name === "plane" ? doubleSided(m) : m));
       }
     } else if (s?.kind === "mesh") {
       const t = template(s.asset);
       const src = t && findMesh(t.object, s.names);
       if (t && src) {
         const mesh = new Mesh(src.geometry);
+        paint(mesh, src.material, s.materials, t.byName);
         mesh.scale.setScalar(t.scale);
         node.add(mesh);
       } else missing++;
@@ -214,6 +308,13 @@ export function buildScene(data: ArrayBuffer): Built {
         const object = cloneWithBones(t.object);
         holder.add(object);
         node.add(holder);
+        const meshes = meshesOf(object);
+        for (const mesh of meshes) {
+          const slots =
+            s.renderers.find((r) => sanitize(r.name) === mesh.name)?.materials ??
+            (meshes.length === 1 ? s.single : []);
+          paint(mesh, mesh.material, slots, t.byName);
+        }
         for (const name of s.hidden) {
           const o = object.getObjectByName(sanitize(name));
           if (o) o.visible = false;
@@ -231,11 +332,51 @@ export function buildScene(data: ArrayBuffer): Built {
     }
     models.push(here);
   }
+
+  let stopped = false;
+  const bitmaps: ImageBitmap[] = [];
+  /** テクスチャを1つずつ読み、使う材質に付ける。読めないものは飛ばす */
+  const start = (redraw: () => void) => {
+    header.textures.forEach((t, i) => {
+      const users = header.materials.flatMap((m, k) => (m.texture === i ? [{ m, mat: materials[k] }] : []));
+      if (users.length === 0) return;
+      const bytes = new Uint8Array(data, body + t.offset, t.length);
+      createImageBitmap(new Blob([bytes], { type: t.mime }), { imageOrientation: "flipY" })
+        .then((bitmap) => {
+          if (stopped) {
+            bitmap.close();
+            return;
+          }
+          bitmaps.push(bitmap);
+          for (const { m, mat } of users) {
+            const tex = new Texture(bitmap);
+            tex.colorSpace = SRGBColorSpace;
+            tex.flipY = false;
+            tex.wrapS = tex.wrapT = RepeatWrapping;
+            tex.repeat.set(m.tiling[0], m.tiling[1]);
+            tex.offset.set(m.tiling[2], m.tiling[3]);
+            tex.needsUpdate = true;
+            for (const target of [mat, doubles.get(mat)]) {
+              if (!target) continue;
+              target.map = tex;
+              target.needsUpdate = true;
+            }
+          }
+          redraw();
+        })
+        .catch(() => {});
+    });
+  };
+
   return {
     object: root,
     missing,
+    missingTextures: header.missingTextures,
+    start,
     dispose: () => {
+      stopped = true;
       for (const o of owned) o.dispose();
+      for (const b of bitmaps) b.close();
     },
   };
 }

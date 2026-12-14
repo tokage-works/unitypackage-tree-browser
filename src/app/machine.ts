@@ -239,7 +239,7 @@ export const initialState: State = {
   kinds: {},
   preview: null,
   previewWidth: 320,
-  previewMode: "outline",
+  previewMode: "3d",
   dragOver: false,
   treeWidth: 240,
   version: "",

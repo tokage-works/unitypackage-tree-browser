@@ -155,7 +155,7 @@ describe("選ぶ", () => {
     expect(s.previewMode).toBe("text");
   });
 
-  it("Prefab の 3D は、切り替えたときに組み立てを読み、次の Prefab では最初から読む", () => {
+  it("Prefab ははじめから 3D で、組み立てを読む。構成で見ている間は、次の Prefab の組み立てを読まない", () => {
     let s = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 4, ctrl: false, shift: false }).state;
     s = transition(s, { type: "previewTimerFired", id: 4 }).state;
     const outline = (shapes: number) => ({
@@ -167,15 +167,13 @@ describe("選ぶ", () => {
       shapes,
       scene: { status: "idle" as const },
     });
+    expect(s.previewMode).toBe("3d");
     let r = transition(s, { type: "previewLoaded", id: 4, content: outline(2) });
-    // 構成を見ている間は読まない
-    expect(r.effects).toEqual([]);
+    expect(r.effects).toEqual([{ type: "loadScene", packageId: 7, id: 4 }]);
     const body = viewModel(r.state).preview?.body;
     if (body?.kind !== "outline") throw new Error("構成になっていない");
     expect(body.modes.map((m) => m.label)).toEqual(["3D", "構成", "テキスト"]);
-    r = transition(r.state, { type: "previewModeChanged", mode: "3d" });
-    expect(r.effects).toEqual([{ type: "loadScene", packageId: 7, id: 4 }]);
-    expect(viewModel(r.state).preview?.body).toMatchObject({ mode: "3d", view3d: { kind: "loading" } });
+    expect(body).toMatchObject({ mode: "3d", view3d: { kind: "loading" } });
     // 読んでいる間に切り替え直しても、読み直さない
     expect(transition(transition(r.state, { type: "previewModeChanged", mode: "outline" }).state, { type: "previewModeChanged", mode: "3d" }).effects).toEqual([]);
     const data = new ArrayBuffer(8);
@@ -183,7 +181,7 @@ describe("選ぶ", () => {
     expect(transition(r.state, { type: "previewSceneLoaded", id: 3, data }).state).toBe(r.state);
     s = transition(r.state, { type: "previewSceneLoaded", id: 4, data }).state;
     expect(viewModel(s).preview?.body).toMatchObject({ view3d: { kind: "ready", id: 4, data, caption: "描いています…" } });
-    const drawn = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 3, triangles: 36, missing: 1 } }).state;
+    const drawn = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 3, triangles: 36, missing: 1, missingTextures: 0 } }).state;
     expect(viewModel(drawn).preview?.body).toMatchObject({
       view3d: { caption: "メッシュ 3 個 · 三角形 36 · パッケージに無いなどで出せなかったもの 1 個" },
     });
@@ -203,6 +201,12 @@ describe("選ぶ", () => {
     r = transition({ ...s, preview: { id: next, status: "loading", content: null } }, { type: "previewLoaded", id: next, content: outline(0) });
     expect(r.effects).toEqual([]);
     expect(viewModel(r.state).preview?.body).toMatchObject({ mode: "outline" });
+
+    // 構成に切り替えたあとは、次の Prefab の組み立てを読まない。3D に戻したときに読む
+    s = transition(r.state, { type: "previewModeChanged", mode: "outline" }).state;
+    r = transition({ ...s, preview: { id: next, status: "loading", content: null } }, { type: "previewLoaded", id: next, content: outline(2) });
+    expect(r.effects).toEqual([]);
+    expect(transition(r.state, { type: "previewModeChanged", mode: "3d" }).effects).toEqual([{ type: "loadScene", packageId: 7, id: next }]);
   });
 
   it("3D モデルは、描けたらメッシュと三角形の数を、描けなければ理由を出す", () => {
@@ -212,10 +216,10 @@ describe("選ぶ", () => {
     s = transition(s, { type: "previewLoaded", id: 4, content: { kind: "model", format: "fbx", data, stats: null } }).state;
     expect(viewModel(s).preview?.body).toMatchObject({ kind: "model", id: 4, format: "fbx", data, caption: "描いています…" });
     // 前のファイルの知らせは捨てる
-    expect(transition(s, { type: "previewModelReady", id: 3, stats: { meshes: 1, triangles: 1, missing: 0 } }).state).toBe(s);
-    const ready = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 2, triangles: 12345, missing: 0 } }).state;
+    expect(transition(s, { type: "previewModelReady", id: 3, stats: { meshes: 1, triangles: 1, missing: 0, missingTextures: 0 } }).state).toBe(s);
+    const ready = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 2, triangles: 12345, missing: 0, missingTextures: 0 } }).state;
     expect(viewModel(ready).preview?.body).toMatchObject({ caption: "メッシュ 2 個 · 三角形 12,345" });
-    const empty = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 0, triangles: 0, missing: 0 } }).state;
+    const empty = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 0, triangles: 0, missing: 0, missingTextures: 0 } }).state;
     expect(viewModel(empty).preview?.body).toMatchObject({ caption: expect.stringContaining("形がありません") });
     const failed = transition(s, { type: "previewModelFailed", id: 4 }).state;
     expect(viewModel(failed).preview?.body).toMatchObject({ kind: "message", text: expect.stringContaining("読み込めませんでした") });

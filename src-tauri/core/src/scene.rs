@@ -1,10 +1,11 @@
-//! Prefab・シーンを 3D で見せるために、形を持つものの位置と、形の元（fbx・obj・Unity の基本の形）を集める。
+//! Prefab・シーンを 3D で見せるために、形を持つものの位置と、形の元（fbx・obj・Unity の基本の形）と、色を集める。
 //!
 //! 構成（[`crate::outline`]）と同じく、Unity が書く決まった形の行だけを読む。
 //! - 位置・向き・大きさは Transform の `m_LocalPosition`・`m_LocalRotation`・`m_LocalScale`（Unity の座標のまま返す）
-//! - 形は、有効な MeshRenderer と組の MeshFilter、有効な SkinnedMeshRenderer の `m_Mesh`
-//! - 入れ子の Prefab は、パッケージにあれば中を開く。上書き（`m_Modifications`）のうち、位置・向き・大きさ・表示を当てる
-//! - fbx・obj を置いたもの（モデルの Prefab）は、そのファイル全体を1つの形にする
+//! - 形は、有効な MeshRenderer と組の MeshFilter、有効な SkinnedMeshRenderer の `m_Mesh`。色はレンダラーの `m_Materials`
+//! - 入れ子の Prefab は、パッケージにあれば中を開く。上書き（`m_Modifications`）のうち、位置・向き・大きさ・表示・材質を当てる
+//! - fbx・obj を置いたもの（モデルの Prefab）は、そのファイル全体を1つの形にする。
+//!   材質は .meta の `externalObjects` と、モデルの中の材質と同じ名前の .mat で決める
 //! - モデルの中のオブジェクトは、.meta の名前の表で分かるときだけ名前で指す。
 //!   Unity 2019.1 からは表を書かないことが多く、そのときは根元への上書きだけを当てる
 //! - 入れ子の中のオブジェクトの番号は `(入れ子の番号 ^ 元の番号) & i64::MAX`（Unity の決まり）
@@ -14,17 +15,24 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use crate::error::Result;
+use crate::material::{self, Alpha, Side};
 use crate::outline::{Doc, documents, file_id, guid, scalar};
-use crate::preview::{self, MODEL_LIMIT, OUTLINE_LIMIT, Plan};
+use crate::preview::{self, DECODE_LIMIT, IMAGE_LIMIT, MODEL_LIMIT, OUTLINE_LIMIT, Plan};
 
 /// 1つのシーン・Prefab のために読むモデルの合計の上限
 pub const SCENE_LIMIT: u64 = 256 * 1024 * 1024;
+/// 1つのシーン・Prefab のために読むテクスチャの合計の上限
+pub const TEXTURE_LIMIT: u64 = 256 * 1024 * 1024;
 /// 出すオブジェクトの数の上限（これより先は出さない）
 pub const MAX_NODES: usize = 20_000;
 /// 入れ子の Prefab を読みに行く回数の上限（1回でパッケージを頭から読む）
 const MAX_ROUNDS: usize = 6;
 /// 入れ子の深さの上限
 const MAX_DEPTH: usize = 8;
+/// 1つのレンダラーの材質の数の上限
+const MAX_SLOTS: usize = 64;
+/// 読む .mat の大きさの上限
+const MAT_LIMIT: u64 = 4 * 1024 * 1024;
 /// Unity の基本の形（Cube など）の GUID
 const BUILTIN_GUID: &str = "0000000000000000e000000000000000";
 /// モデルの根元の名前（.meta の表）
@@ -32,6 +40,12 @@ const ROOT_NODE: &str = "//RootNode";
 /// モデルの根元の GameObject と Transform の番号（2019.1 から。古い形式は 100000 と 400000）
 const ROOT_OBJECTS: [i64; 2] = [919_132_149_155_446_097, 100_000];
 const ROOT_TRANSFORMS: [i64; 2] = [-8_679_921_383_154_817_045, 400_000];
+/// .meta の表のクラスの番号
+const CLASS_OBJECT: i64 = 1;
+const CLASS_TRANSFORM: i64 = 4;
+const CLASS_MATERIAL: i64 = 21;
+const CLASS_RENDERERS: [i64; 2] = [23, 137];
+const CLASS_MESH: i64 = 43;
 
 /// Unity の座標での、位置・向き（四元数 x y z w）・大きさ
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,7 +97,11 @@ impl Transform {
 }
 
 /// `{x: 1, y: 2, z: 3}` を読む。無いものは `default` のまま
-fn vector<const N: usize>(value: Option<&str>, keys: [&str; N], default: [f32; N]) -> [f32; N] {
+pub(crate) fn vector<const N: usize>(
+    value: Option<&str>,
+    keys: [&str; N],
+    default: [f32; N],
+) -> [f32; N] {
     let mut out = default;
     let Some(v) = value else {
         return out;
@@ -103,6 +121,36 @@ fn vector<const N: usize>(value: Option<&str>, keys: [&str; N], default: [f32; N
         }
     }
     out
+}
+
+/// 材質への参照（`{fileID: 2100000, guid: ..., type: 2}`）
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MatRef {
+    file_id: i64,
+    guid: String,
+}
+
+fn mat_ref(value: &str) -> Option<MatRef> {
+    Some(MatRef {
+        file_id: file_id(value).filter(|&id| id != 0)?,
+        guid: guid(value)?.to_owned(),
+    })
+}
+
+/// `m_Materials.Array.data[2]` の 2
+fn material_slot(path: &str) -> Option<usize> {
+    path.strip_prefix("m_Materials.Array.data[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+        .filter(|&i| i < MAX_SLOTS)
+}
+
+fn set_slot(slots: &mut Vec<Option<MatRef>>, i: usize, r: Option<MatRef>) {
+    if slots.len() <= i {
+        slots.resize(i + 1, None);
+    }
+    slots[i] = r;
 }
 
 /// 形の元（読んだファイルの中）
@@ -150,6 +198,8 @@ struct Mod {
     target: i64,
     path: String,
     value: String,
+    /// `objectReference`（材質の差し替えなど）
+    reference: Option<MatRef>,
 }
 
 impl Mod {
@@ -184,12 +234,15 @@ fn modifications(doc: &Doc) -> Vec<Mod> {
                 target,
                 path: String::new(),
                 value: String::new(),
+                reference: None,
             });
         } else if let Some(c) = cur.as_mut() {
             if let Some(p) = t.strip_prefix("propertyPath:") {
                 c.path = p.trim().to_owned();
             } else if let Some(v) = t.strip_prefix("value:") {
                 c.value = scalar(&doc.lines, i, v.trim());
+            } else if let Some(v) = t.strip_prefix("objectReference:") {
+                c.reference = mat_ref(v);
             }
         }
     }
@@ -221,6 +274,8 @@ struct Node {
     local: Transform,
     active: bool,
     kind: Kind,
+    /// レンダラーの材質（スロットの順）
+    materials: Vec<Option<MatRef>>,
     /// 文書の番号（入れ子の Prefab では、中のものの番号を求めるのに使う）
     id: i64,
 }
@@ -229,7 +284,7 @@ struct Node {
 #[derive(Debug)]
 struct Parsed {
     nodes: Vec<Node>,
-    /// GameObject・Transform・入れ子の中のもの（stripped）の番号
+    /// GameObject・Transform・レンダラー・入れ子の中のもの（stripped）の番号
     ids: HashMap<i64, Ref>,
 }
 
@@ -243,6 +298,20 @@ impl Parsed {
             _ => None,
         })
     }
+
+    /// 使っている材質（レンダラーと、上書きでの差し替え）
+    fn material_refs(&self) -> impl Iterator<Item = &MatRef> {
+        self.nodes.iter().flat_map(|n| {
+            let mods = match &n.kind {
+                Kind::Instance { mods, .. } => mods.as_slice(),
+                Kind::Plain(_) => &[],
+            };
+            n.materials
+                .iter()
+                .flatten()
+                .chain(mods.iter().filter_map(|m| m.reference.as_ref()))
+        })
+    }
 }
 
 fn parse(text: &str) -> Option<Parsed> {
@@ -254,11 +323,12 @@ fn parse(text: &str) -> Option<Parsed> {
     for doc in docs.iter().filter(|d| !d.stripped) {
         match doc.type_name {
             "GameObject" => {
+                let i = nodes.len();
                 let name = doc.string("m_Name").unwrap_or_default();
                 let mut transform = None;
                 let mut mesh = None;
-                let mut renderer = false;
-                let mut skinned = None;
+                let mut renderer: Option<&Doc> = None;
+                let mut skinned: Option<&Doc> = None;
                 for item in doc.list("m_Component") {
                     let Some(c) = file_id(item).and_then(|id| by_id.get(&id)) else {
                         continue;
@@ -267,15 +337,25 @@ fn parse(text: &str) -> Option<Parsed> {
                     match c.type_name {
                         "Transform" | "RectTransform" => transform = Some(*c),
                         "MeshFilter" => mesh = c.flow("m_Mesh"),
-                        "MeshRenderer" => renderer = enabled,
-                        "SkinnedMeshRenderer" if enabled => skinned = c.flow("m_Mesh"),
+                        "MeshRenderer" if enabled => renderer = Some(*c),
+                        "SkinnedMeshRenderer" if enabled => skinned = Some(*c),
                         _ => {}
                     }
                 }
-                let shape = skinned
-                    .or(mesh.filter(|_| renderer))
-                    .and_then(|m| mesh_ref(&m, &name));
-                let i = nodes.len();
+                let (shape, materials) = match (skinned, renderer) {
+                    (Some(r), _) => (r.flow("m_Mesh"), Some(r)),
+                    (None, Some(r)) => (mesh, Some(r)),
+                    (None, None) => (None, None),
+                };
+                let shape = shape.and_then(|m| mesh_ref(&m, &name));
+                let materials = materials.map_or_else(Vec::new, |r| {
+                    ids.insert(r.id, Ref::Node(i));
+                    r.list("m_Materials")
+                        .into_iter()
+                        .take(MAX_SLOTS)
+                        .map(mat_ref)
+                        .collect()
+                });
                 ids.insert(doc.id, Ref::Node(i));
                 if let Some(t) = transform {
                     ids.insert(t.id, Ref::Node(i));
@@ -286,6 +366,7 @@ fn parse(text: &str) -> Option<Parsed> {
                     local: transform.map(Transform::from_doc).unwrap_or_default(),
                     active: doc.field("m_IsActive") != Some("0"),
                     kind: Kind::Plain(shape),
+                    materials,
                     id: doc.id,
                 });
             }
@@ -315,6 +396,7 @@ fn parse(text: &str) -> Option<Parsed> {
                         guid: g.to_owned(),
                         mods: modifications(doc),
                     },
+                    materials: Vec::new(),
                     id: doc.id,
                 });
             }
@@ -368,6 +450,8 @@ pub fn shapes(text: &str) -> usize {
 struct ModelMeta {
     /// 番号 → （クラスの番号、名前）。古い形式の `fileIDToRecycleName` と、`internalIDToNameTable`
     names: HashMap<i64, (i64, String)>,
+    /// 材質の差し替え（モデルの中の材質の名前 → .mat の GUID）
+    external: Vec<(String, String)>,
     /// fbx の単位（cm など）を m に直す
     use_file_scale: bool,
     global_scale: f32,
@@ -377,6 +461,7 @@ impl Default for ModelMeta {
     fn default() -> Self {
         Self {
             names: HashMap::new(),
+            external: Vec::new(),
             use_file_scale: true,
             global_scale: 1.0,
         }
@@ -388,6 +473,9 @@ fn model_meta(text: &str) -> ModelMeta {
     let lines: Vec<&str> = text.lines().collect();
     let mut section = "";
     let mut pending: Option<(i64, i64)> = None;
+    // externalObjects の1つ（種類が Material か、名前）
+    let mut ext_material = false;
+    let mut ext_name: Option<String> = None;
     let (mut scale_seen, mut file_scale_seen) = (false, false);
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
@@ -396,6 +484,8 @@ fn model_meta(text: &str) -> ModelMeta {
                 "old"
             } else if t.starts_with("internalIDToNameTable:") {
                 "new"
+            } else if t.starts_with("externalObjects:") {
+                "external"
             } else {
                 ""
             };
@@ -425,6 +515,22 @@ fn model_meta(text: &str) -> ModelMeta {
                     && let (Ok(c), Ok(id)) = (c.trim().parse::<i64>(), id.trim().parse::<i64>())
                 {
                     pending = Some((c, id));
+                }
+            }
+            // `  - first:` / `type: UnityEngine:Material` / `name: Body` / `second: {fileID: 2100000, guid: ...}`
+            "external" => {
+                if t.starts_with("- first:") {
+                    ext_material = false;
+                    ext_name = None;
+                } else if let Some(v) = t.strip_prefix("type:") {
+                    ext_material = v.trim().ends_with(":Material");
+                } else if let Some(v) = t.strip_prefix("name:") {
+                    ext_name = Some(scalar(&lines, i, v.trim()));
+                } else if let Some(v) = t.strip_prefix("second:")
+                    && ext_material
+                    && let (Some(name), Some(r)) = (ext_name.take(), mat_ref(v))
+                {
+                    m.external.push((name, r.guid));
                 }
             }
             _ => {}
@@ -457,12 +563,22 @@ pub struct OutNode {
     pub shape: Option<OutShape>,
 }
 
+/// 材質（[`Scene::materials`] の番号）をスロットの順に。None は分からないもの
+pub type Slots = Vec<Option<usize>>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutShape {
     /// Unity の基本の形（"cube"・"sphere"・"cylinder"・"capsule"・"plane"・"quad"）
-    Builtin(&'static str),
+    Builtin {
+        name: &'static str,
+        materials: Slots,
+    },
     /// モデル（`asset`）の中の1つのメッシュ。名前の候補を順に探す
-    Mesh { asset: usize, names: Vec<String> },
+    Mesh {
+        asset: usize,
+        names: Vec<String>,
+        materials: Slots,
+    },
     /// モデル全体
     Model {
         asset: usize,
@@ -470,6 +586,10 @@ pub enum OutShape {
         hidden: Vec<String>,
         /// 中のオブジェクトへの上書き（名前、`m_LocalScale.x` など、値）
         overrides: Vec<(String, String, f32)>,
+        /// 中のレンダラー（名前）ごとの材質の差し替え
+        renderers: Vec<(String, Slots)>,
+        /// どのレンダラーへのものか分からない差し替え（モデルのメッシュが1つのときだけ当てる）
+        single: Slots,
     },
 }
 
@@ -481,18 +601,49 @@ pub struct OutAsset {
     pub bytes: Vec<u8>,
     pub use_file_scale: bool,
     pub global_scale: f32,
+    /// モデルの中の材質の名前 → 材質
+    pub materials: Vec<(String, usize)>,
+}
+
+/// 材質（.mat から読んだ色）
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutMaterial {
+    pub color: [f32; 4],
+    /// [`Scene::textures`] の番号
+    pub texture: Option<usize>,
+    /// テクスチャの繰り返し（x y）とずらし（x y）
+    pub tiling: [f32; 4],
+    pub alpha: Alpha,
+    pub cutoff: f32,
+    pub side: Side,
+}
+
+/// テクスチャ（画面がそのまま読める画像。tga は png に直したもの）
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutTexture {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Scene {
     pub nodes: Vec<OutNode>,
     pub assets: Vec<OutAsset>,
+    pub materials: Vec<OutMaterial>,
+    pub textures: Vec<OutTexture>,
     /// パッケージに無いなどで、出せなかった形の数
     pub missing: u32,
+    /// パッケージに無い・読めない形式（psd など）で、出せなかったテクスチャの数
+    pub missing_textures: u32,
 }
 
-/// GUID から、パッケージの中のファイル名と大きさを引く
-pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<(String, u64)>;
+/// パッケージの中を引く
+pub trait Index {
+    /// GUID → ファイル名と大きさ
+    fn file(&self, guid: &str) -> Option<(String, u64)>;
+    /// ファイル名（拡張子を除く）が `name` の .mat の GUID。いくつもあれば、`near`（GUID）のファイルに近いもの
+    fn material_named(&self, name: &str, near: &str) -> Option<String>;
+}
 
 /// 要るアセット（GUID → 中身を読む上限）を、.meta とまとめて読む
 pub type Fetch<'a> = &'a mut dyn FnMut(&HashMap<String, u64>) -> Result<HashMap<String, Parts>>;
@@ -518,12 +669,18 @@ fn source(name: &str) -> Option<Source> {
     }
 }
 
+fn is_mat(index: &dyn Index, guid: &str) -> bool {
+    index.file(guid).is_some_and(|(name, size)| {
+        name.to_ascii_lowercase().ends_with(".mat") && size <= MAT_LIMIT
+    })
+}
+
 /// パッケージの中のシーン・Prefab（`guid`）を、3D で見せるために組み立てる。
 /// 形を持つものが無ければ None
 pub fn assemble(
     package: &Path,
     guid: &str,
-    lookup: Lookup,
+    index: &dyn Index,
     cancel: &AtomicBool,
 ) -> Result<Option<Scene>> {
     let Some((bytes, false)) = preview::read_asset(package, guid, OUTLINE_LIMIT, cancel)? else {
@@ -532,21 +689,57 @@ pub fn assemble(
     let Some(text) = preview::decode_text(&bytes, false) else {
         return Ok(None);
     };
-    build(&text, lookup, &mut |wants| {
+    build(&text, index, &mut |wants| {
         preview::read_parts(package, wants, cancel)
     })
 }
 
-/// テキストから組み立てる。`fetch` は、要るアセット（GUID → 中身を読む上限）を .meta とまとめて読む
-pub fn build(text: &str, lookup: Lookup, fetch: Fetch) -> Result<Option<Scene>> {
+/// パッケージの中の fbx・obj（`guid`）を1つ置いたシーンを組み立てる（材質を .mat から探すため）
+pub fn assemble_model(
+    package: &Path,
+    guid: &str,
+    index: &dyn Index,
+    cancel: &AtomicBool,
+) -> Result<Scene> {
+    build_model(guid, index, &mut |wants| {
+        preview::read_parts(package, wants, cancel)
+    })
+}
+
+/// テキストから組み立てる
+pub fn build(text: &str, index: &dyn Index, fetch: Fetch) -> Result<Option<Scene>> {
     let Some(root) = parse(text) else {
         return Ok(None);
     };
+    build_from(root, index, fetch).map(Some)
+}
+
+/// fbx・obj を1つ置いたものを組み立てる
+pub fn build_model(guid: &str, index: &dyn Index, fetch: Fetch) -> Result<Scene> {
+    let root = Parsed {
+        nodes: vec![Node {
+            parent: None,
+            local: Transform::default(),
+            active: true,
+            kind: Kind::Instance {
+                guid: guid.to_owned(),
+                mods: Vec::new(),
+            },
+            materials: Vec::new(),
+            id: 0,
+        }],
+        ids: HashMap::new(),
+    };
+    build_from(root, index, fetch)
+}
+
+fn build_from(root: Parsed, index: &dyn Index, fetch: Fetch) -> Result<Scene> {
     let mut prefabs: HashMap<String, Parsed> = HashMap::new();
     let mut models: HashMap<String, Model> = HashMap::new();
     let mut assets = Vec::new();
     let mut asked: HashSet<String> = HashSet::new();
     let mut budget = SCENE_LIMIT;
+    // 入れ子の Prefab とモデル。見つけた入れ子の中がさらに指すものを、次の回で読む
     for _ in 0..MAX_ROUNDS {
         let mut wants = HashMap::new();
         for g in std::iter::once(&root)
@@ -556,7 +749,10 @@ pub fn build(text: &str, lookup: Lookup, fetch: Fetch) -> Result<Option<Scene>> 
             if !asked.insert(g.to_owned()) {
                 continue;
             }
-            match lookup(g).and_then(|(name, size)| Some((source(&name)?, size))) {
+            match index
+                .file(g)
+                .and_then(|(name, size)| Some((source(&name)?, size)))
+            {
                 Some((Source::Prefab, size)) if size <= OUTLINE_LIMIT => {
                     wants.insert(g.to_owned(), OUTLINE_LIMIT);
                 }
@@ -571,9 +767,10 @@ pub fn build(text: &str, lookup: Lookup, fetch: Fetch) -> Result<Option<Scene>> 
             break;
         }
         for (g, parts) in fetch(&wants)? {
-            let (Some(bytes), Some(kind)) =
-                (parts.asset, lookup(&g).and_then(|(name, _)| source(&name)))
-            else {
+            let (Some(bytes), Some(kind)) = (
+                parts.asset,
+                index.file(&g).and_then(|(name, _)| source(&name)),
+            ) else {
                 continue;
             };
             match kind {
@@ -591,42 +788,168 @@ pub fn build(text: &str, lookup: Lookup, fetch: Fetch) -> Result<Option<Scene>> 
                         .and_then(|m| preview::decode_text(&m, false))
                         .map(|t| model_meta(&t))
                         .unwrap_or_default();
+                    // モデルの中の材質：.meta の差し替え、無ければ同じ名前の .mat
+                    let mut names: Vec<String> = material::model_names(format, &bytes);
+                    for (class, n) in meta.names.values() {
+                        if *class == CLASS_MATERIAL && !names.contains(n) {
+                            names.push(n.clone());
+                        }
+                    }
+                    let mut by_name: Vec<(String, String)> = meta.external.clone();
+                    for n in names {
+                        if by_name.iter().any(|(e, _)| *e == n) {
+                            continue;
+                        }
+                        if let Some(m) = index.material_named(&n, &g) {
+                            by_name.push((n, m));
+                        }
+                    }
                     assets.push(OutAsset {
                         format,
                         bytes,
                         use_file_scale: meta.use_file_scale,
                         global_scale: meta.global_scale,
+                        materials: Vec::new(),
                     });
                     models.insert(
                         g,
                         Model {
                             asset: assets.len() - 1,
                             meta,
+                            by_name,
                         },
                     );
                 }
             }
         }
     }
+
+    // 材質（.mat）
+    let mut mat_guids: HashSet<String> = HashSet::new();
+    for r in std::iter::once(&root)
+        .chain(prefabs.values())
+        .flat_map(Parsed::material_refs)
+    {
+        mat_guids.insert(r.guid.clone());
+    }
+    for m in models.values() {
+        mat_guids.extend(m.by_name.iter().map(|(_, g)| g.clone()));
+    }
+    let wants: HashMap<String, u64> = mat_guids
+        .into_iter()
+        .filter(|g| is_mat(index, g))
+        .map(|g| (g, MAT_LIMIT))
+        .collect();
+    let mut parsed_mats: Vec<(String, material::Material)> = Vec::new();
+    if !wants.is_empty() {
+        for (g, parts) in fetch(&wants)? {
+            if let Some(m) = parts
+                .asset
+                .and_then(|b| preview::decode_text(&b, false))
+                .and_then(|t| material::parse(&t))
+            {
+                parsed_mats.push((g, m));
+            }
+        }
+    }
+
+    // テクスチャ
+    let mut wants: HashMap<String, u64> = HashMap::new();
+    let mut texture_budget = TEXTURE_LIMIT;
+    for (_, m) in &parsed_mats {
+        let Some(t) = &m.texture else {
+            continue;
+        };
+        if wants.contains_key(t) {
+            continue;
+        }
+        let limit = match index
+            .file(t)
+            .map(|(name, size)| (preview::plan(&name), size))
+        {
+            Some((Plan::Image(_), size)) if size <= IMAGE_LIMIT => IMAGE_LIMIT,
+            Some((Plan::Decode, size)) if size <= DECODE_LIMIT => DECODE_LIMIT,
+            _ => continue,
+        };
+        let size = index.file(t).map_or(0, |(_, s)| s);
+        if size > texture_budget {
+            continue;
+        }
+        texture_budget -= size;
+        wants.insert(t.clone(), limit);
+    }
+    let mut textures = Vec::new();
+    let mut texture_of: HashMap<String, usize> = HashMap::new();
+    if !wants.is_empty() {
+        for (g, parts) in fetch(&wants)? {
+            let (Some(bytes), Some((name, _))) = (parts.asset, index.file(&g)) else {
+                continue;
+            };
+            let texture = match preview::plan(&name) {
+                Plan::Image(mime) => Some(OutTexture { mime, bytes }),
+                Plan::Decode => preview::tga_to_png(&bytes).map(|(png, _, _)| OutTexture {
+                    mime: "image/png",
+                    bytes: png,
+                }),
+                _ => None,
+            };
+            if let Some(t) = texture {
+                texture_of.insert(g, textures.len());
+                textures.push(t);
+            }
+        }
+    }
+    let mut materials = Vec::new();
+    let mut material_of: HashMap<String, usize> = HashMap::new();
+    let mut missing_textures = 0;
+    for (g, m) in parsed_mats {
+        let texture = m.texture.as_ref().and_then(|t| texture_of.get(t).copied());
+        if m.texture.is_some() && texture.is_none() {
+            missing_textures += 1;
+        }
+        material_of.insert(g, materials.len());
+        materials.push(OutMaterial {
+            color: m.color,
+            texture,
+            tiling: m.tiling,
+            alpha: m.alpha,
+            cutoff: m.cutoff,
+            side: m.side,
+        });
+    }
+    for m in models.values() {
+        assets[m.asset].materials = m
+            .by_name
+            .iter()
+            .filter_map(|(n, g)| Some((n.clone(), *material_of.get(g)?)))
+            .collect();
+    }
+
     let mut b = Builder {
         prefabs: &prefabs,
         models: &models,
+        material_of: &material_of,
         nodes: Vec::new(),
         missing: 0,
         stack: Vec::new(),
         addresses: HashMap::new(),
     };
     b.emit(&root, None, &[]);
-    Ok(Some(Scene {
+    Ok(Scene {
         nodes: b.nodes,
-        assets,
         missing: b.missing,
-    }))
+        assets,
+        materials,
+        textures,
+        missing_textures,
+    })
 }
 
 struct Model {
     asset: usize,
     meta: ModelMeta,
+    /// モデルの中の材質の名前 → .mat の GUID
+    by_name: Vec<(String, String)>,
 }
 
 impl Model {
@@ -636,7 +959,7 @@ impl Model {
                 .meta
                 .names
                 .get(&id)
-                .is_some_and(|(c, n)| *c == 4 && n == ROOT_NODE)
+                .is_some_and(|(c, n)| *c == CLASS_TRANSFORM && n == ROOT_NODE)
     }
 
     fn is_root_object(&self, id: i64) -> bool {
@@ -645,7 +968,7 @@ impl Model {
                 .meta
                 .names
                 .get(&id)
-                .is_some_and(|(c, n)| *c == 1 && n == ROOT_NODE)
+                .is_some_and(|(c, n)| *c == CLASS_OBJECT && n == ROOT_NODE)
     }
 }
 
@@ -665,6 +988,8 @@ fn outer_id(instance: i64, inner: i64) -> i64 {
 struct Builder<'a> {
     prefabs: &'a HashMap<String, Parsed>,
     models: &'a HashMap<String, Model>,
+    /// .mat の GUID → 材質の番号
+    material_of: &'a HashMap<String, usize>,
     nodes: Vec<OutNode>,
     missing: u32,
     /// 開いている入れ子の Prefab（輪になっていたら止める）
@@ -690,6 +1015,26 @@ impl<'a> Builder<'a> {
             shape,
         });
         Some(At::Node(self.nodes.len() - 1))
+    }
+
+    /// 材質への参照を、材質の番号にする。モデルの中の材質は、名前で差し替えたものを使う
+    fn material(&self, r: &MatRef) -> Option<usize> {
+        if let Some(&i) = self.material_of.get(&r.guid) {
+            return Some(i);
+        }
+        let m = self.models.get(&r.guid)?;
+        let (class, name) = m.meta.names.get(&r.file_id)?;
+        if *class != CLASS_MATERIAL {
+            return None;
+        }
+        let (_, g) = m.by_name.iter().find(|(n, _)| n == name)?;
+        self.material_of.get(g).copied()
+    }
+
+    fn slots(&self, refs: &[Option<MatRef>]) -> Slots {
+        refs.iter()
+            .map(|r| r.as_ref().and_then(|r| self.material(r)))
+            .collect()
     }
 
     /// `guid` のファイルから指せる番号
@@ -727,6 +1072,8 @@ impl<'a> Builder<'a> {
         let n = p.nodes.len();
         let mut local: Vec<Transform> = p.nodes.iter().map(|x| x.local).collect();
         let mut active: Vec<bool> = p.nodes.iter().map(|x| x.active).collect();
+        let mut mats: Vec<Vec<Option<MatRef>>> =
+            p.nodes.iter().map(|x| x.materials.clone()).collect();
         let mut inner: Vec<Vec<Mod>> = p
             .nodes
             .iter()
@@ -743,6 +1090,8 @@ impl<'a> Builder<'a> {
                 Some(Ref::Node(i)) => {
                     if m.path == "m_IsActive" {
                         active[*i] = m.value.trim() != "0";
+                    } else if let Some(slot) = material_slot(&m.path) {
+                        set_slot(&mut mats[*i], slot, m.reference.clone());
                     } else if let Some(v) = m.number() {
                         local[*i].set(&m.path, v);
                     }
@@ -811,7 +1160,7 @@ impl<'a> Builder<'a> {
             }
             let here = match &p.nodes[i].kind {
                 Kind::Plain(shape) => {
-                    let shape = shape.as_ref().and_then(|s| self.shape(s));
+                    let shape = shape.as_ref().and_then(|s| self.shape(s, &mats[i]));
                     self.push(parent_at.as_ref(), local[i], shape)
                 }
                 Kind::Instance { guid, .. } => {
@@ -853,9 +1202,10 @@ impl<'a> Builder<'a> {
         (map, first)
     }
 
-    fn shape(&mut self, s: &Shape) -> Option<OutShape> {
+    fn shape(&mut self, s: &Shape, refs: &[Option<MatRef>]) -> Option<OutShape> {
+        let materials = self.slots(refs);
         match s {
-            Shape::Builtin(b) => Some(OutShape::Builtin(b)),
+            Shape::Builtin(name) => Some(OutShape::Builtin { name, materials }),
             Shape::Mesh {
                 guid,
                 file_id,
@@ -866,7 +1216,7 @@ impl<'a> Builder<'a> {
                     return None;
                 };
                 let mut names = Vec::new();
-                if let Some((43, name)) = m.meta.names.get(file_id) {
+                if let Some((CLASS_MESH, name)) = m.meta.names.get(file_id) {
                     names.push(name.clone());
                 }
                 if !hint.is_empty() && !names.contains(hint) {
@@ -875,6 +1225,7 @@ impl<'a> Builder<'a> {
                 Some(OutShape::Mesh {
                     asset: m.asset,
                     names,
+                    materials,
                 })
             }
         }
@@ -920,9 +1271,26 @@ impl<'a> Builder<'a> {
         let mut local = Transform::default();
         let mut hidden = Vec::new();
         let mut overrides = Vec::new();
+        let mut renderers: Vec<(String, Vec<Option<MatRef>>)> = Vec::new();
+        let mut single: Vec<Option<MatRef>> = Vec::new();
         for x in mods {
             let value = x.number();
-            if m.is_root_transform(x.target) {
+            let named = m.meta.names.get(&x.target);
+            if let Some(slot) = material_slot(&x.path) {
+                match named {
+                    Some((class, name)) if CLASS_RENDERERS.contains(class) => {
+                        let i = match renderers.iter().position(|(n, _)| n == name) {
+                            Some(i) => i,
+                            None => {
+                                renderers.push((name.clone(), Vec::new()));
+                                renderers.len() - 1
+                            }
+                        };
+                        set_slot(&mut renderers[i].1, slot, x.reference.clone());
+                    }
+                    _ => set_slot(&mut single, slot, x.reference.clone()),
+                }
+            } else if m.is_root_transform(x.target) {
                 if let Some(v) = value {
                     local.set(&x.path, v);
                 }
@@ -930,10 +1298,10 @@ impl<'a> Builder<'a> {
                 if x.path == "m_IsActive" && value == Some(0.0) {
                     return (HashMap::new(), None);
                 }
-            } else if let (Some((class, name)), Some(v)) = (m.meta.names.get(&x.target), value) {
-                if *class == 1 && x.path == "m_IsActive" && v == 0.0 {
+            } else if let (Some((class, name)), Some(v)) = (named, value) {
+                if *class == CLASS_OBJECT && x.path == "m_IsActive" && v == 0.0 {
                     hidden.push(name.clone());
-                } else if *class == 4 && Transform::default().set(&x.path, v) {
+                } else if *class == CLASS_TRANSFORM && Transform::default().set(&x.path, v) {
                     overrides.push((name.clone(), x.path.clone(), v));
                 }
             }
@@ -942,6 +1310,11 @@ impl<'a> Builder<'a> {
             asset: m.asset,
             hidden,
             overrides,
+            renderers: renderers
+                .into_iter()
+                .map(|(n, refs)| (n, self.slots(&refs)))
+                .collect(),
+            single: self.slots(&single),
         };
         let Some(At::Node(i)) = self.push(at.as_ref(), local, Some(shape)) else {
             return (HashMap::new(), None);
@@ -951,7 +1324,7 @@ impl<'a> Builder<'a> {
             map.insert(*id, At::Node(i));
         }
         for (&id, (class, name)) in &m.meta.names {
-            if *class == 1 || *class == 4 {
+            if *class == CLASS_OBJECT || *class == CLASS_TRANSFORM {
                 map.insert(
                     id,
                     if name == ROOT_NODE {
@@ -972,55 +1345,102 @@ mod tests {
 
     const FBX: &str = "ffff0000000000000000000000000001";
     const NESTED: &str = "eeee0000000000000000000000000002";
+    const RED: &str = "aaaa0000000000000000000000000021";
+    const SKIN: &str = "aaaa0000000000000000000000000022";
+    const TEX: &str = "aaaa0000000000000000000000000023";
+    const PSD_MAT: &str = "aaaa0000000000000000000000000024";
+    const PSD: &str = "aaaa0000000000000000000000000025";
 
-    fn lookup(g: &str) -> Option<(String, u64)> {
-        match g {
-            FBX => Some(("Body.fbx".into(), 10)),
-            NESTED => Some(("Hat.prefab".into(), 10)),
-            _ => None,
+    /// テスト用のパッケージの中
+    struct Files(Vec<(&'static str, &'static str)>);
+
+    impl Index for Files {
+        fn file(&self, guid: &str) -> Option<(String, u64)> {
+            self.0
+                .iter()
+                .find(|(g, _)| *g == guid)
+                .map(|(_, n)| ((*n).to_owned(), 10))
+        }
+
+        fn material_named(&self, name: &str, _near: &str) -> Option<String> {
+            self.0
+                .iter()
+                .find(|(_, n)| n.strip_suffix(".mat") == Some(name))
+                .map(|(g, _)| (*g).to_owned())
         }
     }
 
-    const META: &str = "fileFormatVersion: 2\nguid: ffff\nModelImporter:\n  serializedVersion: 19\n  fileIDToRecycleName:\n    100000: //RootNode\n    100002: Head\n    400000: //RootNode\n    400002: Head\n    4300000: Body\n  materials:\n    importMaterials: 1\n  meshes:\n    globalScale: 2\n    useFileScale: 0\n";
+    fn files() -> Files {
+        Files(vec![
+            (FBX, "Body.fbx"),
+            (NESTED, "Hat.prefab"),
+            (RED, "Red.mat"),
+            (SKIN, "Skin.mat"),
+            (TEX, "skin.png"),
+            (PSD_MAT, "Paint.mat"),
+            (PSD, "paint.psd"),
+        ])
+    }
 
-    const HAT: &str = "--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 4}\n  - component: {fileID: 33}\n  - component: {fileID: 23}\n  m_Name: Hat\n  m_IsActive: 1\n--- !u!4 &4\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n  m_LocalPosition: {x: 0, y: 5, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Father: {fileID: 0}\n--- !u!33 &33\nMeshFilter:\n  m_GameObject: {fileID: 1}\n  m_Mesh: {fileID: 10207, guid: 0000000000000000e000000000000000, type: 0}\n--- !u!23 &23\nMeshRenderer:\n  m_GameObject: {fileID: 1}\n  m_Enabled: 1\n";
+    const META: &str = "fileFormatVersion: 2\nguid: ffff\nModelImporter:\n  serializedVersion: 19\n  fileIDToRecycleName:\n    100000: //RootNode\n    100002: Head\n    400000: //RootNode\n    400002: Head\n    2100000: Skin\n    2300000: Head\n    4300000: Body\n  externalObjects: {}\n  materials:\n    importMaterials: 1\n  meshes:\n    globalScale: 2\n    useFileScale: 0\n";
+
+    const HAT: &str = "--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 4}\n  - component: {fileID: 33}\n  - component: {fileID: 23}\n  m_Name: Hat\n  m_IsActive: 1\n--- !u!4 &4\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n  m_LocalPosition: {x: 0, y: 5, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Father: {fileID: 0}\n--- !u!33 &33\nMeshFilter:\n  m_GameObject: {fileID: 1}\n  m_Mesh: {fileID: 10207, guid: 0000000000000000e000000000000000, type: 0}\n--- !u!23 &23\nMeshRenderer:\n  m_GameObject: {fileID: 1}\n  m_Enabled: 1\n  m_Materials:\n  - {fileID: 2100000, guid: aaaa0000000000000000000000000021, type: 2}\n";
+
+    fn mat(color: &str, texture: Option<&str>) -> Vec<u8> {
+        let tex = texture.map_or("{fileID: 0}".to_owned(), |t| {
+            format!("{{fileID: 2800000, guid: {t}, type: 3}}")
+        });
+        format!("--- !u!21 &2100000\nMaterial:\n  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {tex}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n    m_Colors:\n    - _Color: {color}\n")
+            .into_bytes()
+    }
 
     fn fetch(wants: &HashMap<String, u64>) -> Result<HashMap<String, Parts>> {
         let mut out = HashMap::new();
         for g in wants.keys() {
-            let parts = match g.as_str() {
-                FBX => Parts {
-                    asset: Some(b"FBX".to_vec()),
-                    meta: Some(META.as_bytes().to_vec()),
-                },
-                NESTED => Parts {
-                    asset: Some(HAT.as_bytes().to_vec()),
-                    meta: None,
-                },
+            let asset = match g.as_str() {
+                FBX => b"; FBX 7.4.0 project file\n\tMaterial: 1, \"Material::Skin\", \"\" {\n"
+                    .to_vec(),
+                NESTED => HAT.as_bytes().to_vec(),
+                RED => mat("{r: 1, g: 0, b: 0, a: 1}", None),
+                SKIN => mat("{r: 1, g: 1, b: 1, a: 1}", Some(TEX)),
+                PSD_MAT => mat("{r: 1, g: 1, b: 1, a: 1}", Some(PSD)),
+                TEX => b"PNG".to_vec(),
                 _ => continue,
             };
-            out.insert(g.clone(), parts);
+            let meta = (g == FBX).then(|| META.as_bytes().to_vec());
+            out.insert(
+                g.clone(),
+                Parts {
+                    asset: Some(asset),
+                    meta,
+                },
+            );
         }
         Ok(out)
     }
 
     fn scene(text: &str) -> Scene {
-        build(text, &lookup, &mut fetch).unwrap().unwrap()
+        build(text, &files(), &mut fetch).unwrap().unwrap()
+    }
+
+    fn material_index(s: &Scene, color: [f32; 4]) -> usize {
+        s.materials.iter().position(|m| m.color == color).unwrap()
     }
 
     #[test]
-    fn 位置と基本の形とモデルのメッシュ() {
-        // 親（位置 1,2,3）の下に、Unity の Cube と、fbx の中のメッシュ。表示しないものと、その子は出さない
+    fn 位置と基本の形とモデルのメッシュと材質() {
+        // 親（位置 1,2,3）の下に、Unity の Cube（赤）と、fbx の中のメッシュ（fbx の中の材質 Skin）。
+        // 表示しないものと、その子は出さない
         let text = format!(
             "--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {{fileID: 4}}\n  m_Name: Root\n  m_IsActive: 1\n\
              --- !u!4 &4\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_LocalRotation: {{x: 0, y: 0.7071068, z: 0, w: 0.7071068}}\n  m_LocalPosition: {{x: 1, y: 2, z: 3}}\n  m_LocalScale: {{x: 2, y: 2, z: 2}}\n  m_Father: {{fileID: 0}}\n\
              --- !u!1 &2\nGameObject:\n  m_Component:\n  - component: {{fileID: 5}}\n  - component: {{fileID: 33}}\n  - component: {{fileID: 23}}\n  m_Name: Box\n  m_IsActive: 1\n\
              --- !u!4 &5\nTransform:\n  m_GameObject: {{fileID: 2}}\n  m_Father: {{fileID: 4}}\n\
              --- !u!33 &33\nMeshFilter:\n  m_GameObject: {{fileID: 2}}\n  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n\
-             --- !u!23 &23\nMeshRenderer:\n  m_GameObject: {{fileID: 2}}\n  m_Enabled: 1\n\
+             --- !u!23 &23\nMeshRenderer:\n  m_GameObject: {{fileID: 2}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 2100000, guid: {RED}, type: 2}}\n\
              --- !u!1 &3\nGameObject:\n  m_Component:\n  - component: {{fileID: 6}}\n  - component: {{fileID: 137}}\n  m_Name: Skin\n  m_IsActive: 1\n\
              --- !u!4 &6\nTransform:\n  m_GameObject: {{fileID: 3}}\n  m_Father: {{fileID: 4}}\n\
-             --- !u!137 &137\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: 3}}\n  m_Enabled: 1\n  m_Mesh: {{fileID: 4300000, guid: {FBX},\n    type: 3}}\n\
+             --- !u!137 &137\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: 3}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 2100000, guid: {FBX}, type: 3}}\n  - {{fileID: 0}}\n  m_Mesh: {{fileID: 4300000, guid: {FBX},\n    type: 3}}\n\
              --- !u!1 &7\nGameObject:\n  m_Component:\n  - component: {{fileID: 8}}\n  m_Name: Off\n  m_IsActive: 0\n\
              --- !u!4 &8\nTransform:\n  m_GameObject: {{fileID: 7}}\n  m_Father: {{fileID: 4}}\n\
              --- !u!1 &9\nGameObject:\n  m_Component:\n  - component: {{fileID: 10}}\n  - component: {{fileID: 34}}\n  m_Name: UnderOff\n  m_IsActive: 1\n\
@@ -1035,30 +1455,52 @@ mod tests {
         assert_eq!(root.local.position, [1.0, 2.0, 3.0]);
         assert_eq!(root.local.scale, [2.0; 3]);
         assert_eq!(s.nodes[1].parent, Some(0));
-        assert_eq!(s.nodes[1].shape, Some(OutShape::Builtin("cube")));
-        // メッシュの名前は .meta の表から。GameObject の名前も候補にする
+        let red = material_index(&s, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            s.nodes[1].shape,
+            Some(OutShape::Builtin {
+                name: "cube",
+                materials: vec![Some(red)]
+            })
+        );
+        // メッシュの名前は .meta の表から。GameObject の名前も候補にする。
+        // fbx の中の材質（Skin）は、同じ名前の .mat（Skin.mat）に差し替わる
+        let skin = material_index(&s, [1.0; 4]);
         assert_eq!(
             s.nodes[2].shape,
             Some(OutShape::Mesh {
                 asset: 0,
-                names: vec!["Body".into(), "Skin".into()]
+                names: vec!["Body".into(), "Skin".into()],
+                materials: vec![Some(skin), None]
             })
         );
         assert_eq!(s.assets.len(), 1);
         assert!(!s.assets[0].use_file_scale);
         assert_eq!(s.assets[0].global_scale, 2.0);
-        assert_eq!(s.missing, 0);
+        assert_eq!(s.assets[0].materials, [("Skin".to_owned(), skin)]);
+        // テクスチャは png をそのまま
+        assert_eq!(s.materials[skin].texture, Some(0));
+        assert_eq!(
+            s.textures,
+            [OutTexture {
+                mime: "image/png",
+                bytes: b"PNG".to_vec()
+            }]
+        );
+        assert_eq!((s.missing, s.missing_textures), (0, 0));
     }
 
     #[test]
     fn モデルの_prefab_と入れ子の_prefab() {
-        // モデル（fbx）を置き、根元の位置と、中の Head の大きさを変える。
+        // モデル（fbx）を置き、根元の位置と、中の Head の大きさと材質を変える。どのレンダラーか分からない差し替えもある。
         // Head の下に入れ子の Prefab（Hat.prefab）を足し、その位置を上書きする。パッケージに無い Prefab も1つ
         let text = format!(
             "--- !u!1001 &100\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications:\n\
              \x20   - target: {{fileID: 400000, guid: {FBX}, type: 3}}\n      propertyPath: m_LocalPosition.y\n      value: 1.5\n      objectReference: {{fileID: 0}}\n\
              \x20   - target: {{fileID: 400002, guid: {FBX}, type: 3}}\n      propertyPath: m_LocalScale.x\n      value: 3\n      objectReference: {{fileID: 0}}\n\
              \x20   - target: {{fileID: 999, guid: {FBX}, type: 3}}\n      propertyPath: m_LocalScale.x\n      value: 3\n      objectReference: {{fileID: 0}}\n\
+             \x20   - target: {{fileID: 2300000, guid: {FBX}, type: 3}}\n      propertyPath: m_Materials.Array.data[1]\n      value: \n      objectReference: {{fileID: 2100000, guid: {RED},\n        type: 2}}\n\
+             \x20   - target: {{fileID: -12345, guid: {FBX}, type: 3}}\n      propertyPath: m_Materials.Array.data[0]\n      value: \n      objectReference: {{fileID: 2100000, guid: {PSD_MAT}, type: 2}}\n\
              \x20   m_RemovedComponents: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {FBX}, type: 3}}\n\
              --- !u!4 &200 stripped\nTransform:\n  m_CorrespondingSourceObject: {{fileID: 400002, guid: {FBX},\n    type: 3}}\n  m_PrefabInstance: {{fileID: 100}}\n\
              --- !u!1001 &300\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 200}}\n    m_Modifications:\n\
@@ -1067,6 +1509,12 @@ mod tests {
              --- !u!1001 &400\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications: []\n  m_SourcePrefab: {{fileID: 100100000, guid: dddd0000000000000000000000000009, type: 3}}\n"
         );
         let s = scene(&text);
+        let red = material_index(&s, [1.0, 0.0, 0.0, 1.0]);
+        let paint = s
+            .materials
+            .iter()
+            .position(|m| m.texture.is_none() && m.color == [1.0; 4])
+            .unwrap();
         let model = &s.nodes[0];
         assert_eq!(model.local.position, [0.0, 1.5, 0.0]);
         assert_eq!(
@@ -1074,21 +1522,35 @@ mod tests {
             Some(OutShape::Model {
                 asset: 0,
                 hidden: vec![],
-                overrides: vec![("Head".into(), "m_LocalScale.x".into(), 3.0)]
+                overrides: vec![("Head".into(), "m_LocalScale.x".into(), 3.0)],
+                renderers: vec![("Head".into(), vec![None, Some(red)])],
+                single: vec![Some(paint)],
             })
         );
         // 入れ子の Prefab は、モデルの Head の下。元の位置（y 5）に、上書き（x 7）を当てる
         let hat = s
             .nodes
             .iter()
-            .find(|n| n.shape == Some(OutShape::Builtin("sphere")))
+            .find(|n| matches!(&n.shape, Some(OutShape::Builtin { name: "sphere", .. })))
             .unwrap();
         assert_eq!(hat.parent, Some(0));
         assert_eq!(hat.bone.as_deref(), Some("Head"));
         assert_eq!(hat.local.position, [7.0, 5.0, 0.0]);
-        // パッケージに無いものは、空の場所として出し、数える
+        // パッケージに無いものは、空の場所として出し、数える。psd のテクスチャは読めない
         assert_eq!(s.missing, 1);
+        assert_eq!(s.missing_textures, 1);
         assert_eq!(s.nodes.len(), 3);
+    }
+
+    #[test]
+    fn モデルだけを置く() {
+        let s = build_model(FBX, &files(), &mut fetch).unwrap();
+        assert_eq!(s.nodes.len(), 1);
+        assert!(matches!(
+            s.nodes[0].shape,
+            Some(OutShape::Model { asset: 0, .. })
+        ));
+        assert_eq!(s.assets[0].materials.len(), 1);
     }
 
     #[test]
@@ -1105,10 +1567,10 @@ mod tests {
             outer_id(50, 4),
             outer_id(50, 1)
         );
-        let lookup = |g: &str| match g {
-            "aaaa0000000000000000000000000003" => Some(("A.prefab".to_owned(), 10)),
-            _ => lookup(g),
-        };
+        let mut index = files();
+        index
+            .0
+            .push(("aaaa0000000000000000000000000003", "A.prefab"));
         let mut fetch = |wants: &HashMap<String, u64>| -> Result<HashMap<String, Parts>> {
             let mut out = fetch(wants)?;
             if wants.contains_key("aaaa0000000000000000000000000003") {
@@ -1122,7 +1584,7 @@ mod tests {
             }
             Ok(out)
         };
-        let s = build(&outer, &lookup, &mut fetch).unwrap().unwrap();
+        let s = build(&outer, &index, &mut fetch).unwrap().unwrap();
         assert_eq!(s.nodes.len(), 1);
         assert_eq!(s.nodes[0].local.scale, [1.0, 4.0, 1.0]);
         assert_eq!(s.nodes[0].local.position, [0.0, 5.0, 0.0]);
@@ -1133,7 +1595,7 @@ mod tests {
         let text = format!(
             "--- !u!1001 &1\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {NESTED}, type: 3}}\n"
         );
-        let lookup = |g: &str| (g == NESTED).then(|| ("Loop.prefab".to_owned(), 10));
+        let index = Files(vec![(NESTED, "Loop.prefab")]);
         let body = text.clone();
         let mut fetch = |wants: &HashMap<String, u64>| -> Result<HashMap<String, Parts>> {
             Ok(wants
@@ -1149,19 +1611,20 @@ mod tests {
                 })
                 .collect())
         };
-        let s = build(&text, &lookup, &mut fetch).unwrap().unwrap();
+        let s = build(&text, &index, &mut fetch).unwrap().unwrap();
         assert!(s.nodes.len() <= MAX_DEPTH + 1);
     }
 
     #[test]
     fn 新しい形式の_meta_を読む() {
-        let meta = "ModelImporter:\n  internalIDToNameTable:\n  - first:\n      1: 919132149155446097\n    second: //RootNode\n  - first:\n      43: -5495902117074765545\n    second: 'Body ''A'''\n  externalObjects: {}\n  meshes:\n    globalScale: 1\n";
+        let meta = "ModelImporter:\n  internalIDToNameTable:\n  - first:\n      1: 919132149155446097\n    second: //RootNode\n  - first:\n      43: -5495902117074765545\n    second: 'Body ''A'''\n  externalObjects:\n  - first:\n      type: UnityEngine:Material\n      assembly: UnityEngine.CoreModule\n      name: Cloth\n    second: {fileID: 2100000, guid: 1234abcd, type: 2}\n  - first:\n      type: UnityEngine:Texture2D\n      assembly: UnityEngine.CoreModule\n      name: Tex\n    second: {fileID: 2800000, guid: 9999, type: 3}\n  meshes:\n    globalScale: 1\n";
         let m = model_meta(meta);
         assert_eq!(
             m.names.get(&-5_495_902_117_074_765_545),
             Some(&(43, "Body 'A'".to_owned()))
         );
         assert_eq!(m.names.get(&919_132_149_155_446_097).map(|n| n.0), Some(1));
+        assert_eq!(m.external, [("Cloth".to_owned(), "1234abcd".to_owned())]);
         assert!(m.use_file_scale);
         assert_eq!(
             model_meta("ModelImporter:\n  internalIDToNameTable: []\n")

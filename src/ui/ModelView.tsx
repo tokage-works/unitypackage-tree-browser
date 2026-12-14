@@ -1,16 +1,13 @@
-// 3D を描く。fbx・obj は1つのファイルを、シーン・Prefab は組み立てたもの（scene3d.ts）を描く。
+// 3D を描く。fbx・obj も、シーン・Prefab も、Rust がまとめたものを組み立てて（scene3d.ts）描く。
 // three.js ごと、3D を初めて見せるときにだけ読み込む（PreviewPane の lazy）。
-// 形だけを灰色で描き、テクスチャは読みに行かない（パッケージの外のファイルを指すことが多く、読めても色が合わないため）。
+// 色はパッケージの中の .mat から付ける（scene3d.ts）。分からないものは灰色。
 // 視点（回す・寄る）は、この中だけの一時的な表示の状態として持つ。描けたか・描けなかったかは親へ上げる。
 import { useEffect, useRef } from "react";
 import {
   Box3,
   DirectionalLight,
-  DoubleSide,
   HemisphereLight,
-  type Material,
   type Mesh,
-  MeshStandardMaterial,
   type Object3D,
   PerspectiveCamera,
   Scene,
@@ -20,25 +17,16 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { Event } from "../app/machine";
-import type { ModelFormat, ModelStats } from "../app/types";
-import { type Built, buildScene, disposeMaterial, parseModel } from "./scene3d";
+import type { ModelStats } from "../app/types";
+import { type Built, buildScene } from "./scene3d";
 
-/** fbx・obj のファイル、または preview_scene がまとめたシーン・Prefab */
-export type ModelSource = ModelFormat | "scene";
-
-function build(format: ModelSource, data: ArrayBuffer): Built {
-  if (format === "scene") return buildScene(data);
-  return { object: parseModel(format, data), missing: 0, dispose: () => {} };
-}
-
+/** data は preview_scene・preview_model が返したバイト列 */
 export default function ModelView({
   id,
-  format,
   data,
   onEvent,
 }: {
   id: number;
-  format: ModelSource;
   data: ArrayBuffer;
   onEvent: (e: Event) => void;
 }) {
@@ -58,7 +46,7 @@ export default function ModelView({
       frame = requestAnimationFrame(() => {
         if (stopped) return;
         try {
-          cleanup = show(host, canvas, build(format, data), (stats) =>
+          cleanup = show(host, canvas, buildScene(data), (stats) =>
             onEventRef.current({ type: "previewModelReady", id, stats }),
           );
         } catch {
@@ -72,7 +60,7 @@ export default function ModelView({
       cleanup();
       canvas.remove();
     };
-  }, [id, format, data]);
+  }, [id, data]);
 
   return <div className="model" ref={hostRef} />;
 }
@@ -108,18 +96,13 @@ function show(
 ): () => void {
   const { object } = built;
 
-  // 材質はすべて灰色の1つに置き換える。法線が無ければ作る
-  const material = new MeshStandardMaterial({ color: 0xc3c8d0, roughness: 0.8, metalness: 0, side: DoubleSide });
-  const old = new Set<Material>();
+  // 法線が無ければ作る
   object.traverse((o) => {
     const mesh = o as Mesh;
     if (!mesh.isMesh) return;
-    for (const m of [mesh.material].flat()) if (m !== material) old.add(m);
-    mesh.material = material;
     const g = mesh.geometry;
     if (!g.getAttribute("normal")) g.computeVertexNormals();
   });
-  for (const m of old) disposeMaterial(m);
 
   const scene = new Scene();
   scene.add(object);
@@ -182,7 +165,9 @@ function show(
   canvas.addEventListener("dblclick", home);
   fit();
   home();
-  ready({ meshes, triangles, missing: built.missing });
+  ready({ meshes, triangles, missing: built.missing, missingTextures: built.missingTextures });
+  // テクスチャは描いたあとで読み、読めるたびに描き直す
+  built.start(render);
 
   return () => {
     resize.disconnect();
@@ -193,7 +178,6 @@ function show(
       if (mesh.isMesh) mesh.geometry.dispose();
     });
     built.dispose();
-    material.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
   };

@@ -127,6 +127,12 @@ export async function connectPage(port, { ready = "document.readyState === 'comp
         return false;
       }
     },
+    /** A PNG of the page, as base64. Null where the page is not drawn. */
+    capture: () =>
+      send("Page.captureScreenshot", { format: "png" }).then(
+        (r) => r.data,
+        () => null,
+      ),
     close: () => ws.close(),
   };
 }

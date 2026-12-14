@@ -166,12 +166,13 @@ export type OutlineRowView = {
 };
 
 const TEXT_NOTE = "先頭の 512 KB だけを表示しています";
-const MODEL_HINT = "ドラッグで回す · ホイールで寄る · 右ドラッグで動かす · ダブルクリックで戻す（色とテクスチャは出しません）";
+const MODEL_HINT = "ドラッグで回す · ホイールで寄る · 右ドラッグで動かす · ダブルクリックで戻す（色はパッケージの中の .mat から付け、陰影は再現しません）";
 
 function statsCaption(s: ModelStats | null, empty: string): string {
   if (!s) return "描いています…";
   const parts = [s.triangles === 0 ? empty : `メッシュ ${s.meshes.toLocaleString()} 個 · 三角形 ${s.triangles.toLocaleString()}`];
   if (s.missing > 0) parts.push(`パッケージに無いなどで出せなかったもの ${s.missing.toLocaleString()} 個`);
+  if (s.missingTextures > 0) parts.push(`出せなかったテクスチャ ${s.missingTextures.toLocaleString()} 個`);
   return parts.join(" · ");
 }
 

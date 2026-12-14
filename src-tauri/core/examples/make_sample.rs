@@ -1,5 +1,5 @@
 //! 時間を測るための、合成の unitypackage を作る（中身は乱数なので圧縮が効かない）。
-//! プレビューの確認用に、最後のフォルダに readme.txt・Chair.prefab・Spinner.cs・Cube.obj・Cube.fbx を入れる。
+//! プレビューの確認用に、最後のフォルダに readme.txt・Chair.prefab・Spinner.cs・Cube.obj・Cube.fbx・Wood.mat・Blue.mat・Checker.tga を入れる。
 //!   cargo run --release -p uptb-core --example make_sample -- <出力先> <大きさ MB> [ファイル数]
 
 use std::fs::File;
@@ -81,7 +81,7 @@ fn main() {
         format!("Assets/Sample/Folder{:02}/readme.txt", folders - 1).as_bytes(),
     );
     // 構成と 3D の確認に使う Prefab と、その中で使うスクリプト。
-    // 座面は Unity の Cube、背もたれは Cube.fbx を置いたもの（fbx は cm 単位の 2 cm の立方体なので 50 倍にする）
+    // 座面は Unity の Cube（Wood.mat）、背もたれは Cube.fbx を置いたもの（fbx は cm 単位の 2 cm の立方体なので 50 倍にする。色は fbx の中の材質と同じ名前の Blue.mat）
     let script = "0000000000000000000000000000cafe";
     add(
         &mut b,
@@ -94,6 +94,7 @@ fn main() {
         format!("Assets/Sample/Folder{:02}/Spinner.cs", folders - 1).as_bytes(),
     );
     let fbx = "0000000000000000000000000000c0b2";
+    let wood = "00000000000000000000000000000a01";
     let back: String = [
         ("919132149155446097", "m_Name", "Back"),
         ("-8679921383154817045", "m_LocalPosition.y", "1"),
@@ -116,7 +117,7 @@ fn main() {
          --- !u!1 &2\nGameObject:\n  m_Component:\n  - component: {{fileID: 5}}\n  - component: {{fileID: 33}}\n  - component: {{fileID: 23}}\n  - component: {{fileID: 114}}\n  m_Name: \"\\u5EA7\\u9762\"\n  m_IsActive: 1\n\
          --- !u!4 &5\nTransform:\n  m_GameObject: {{fileID: 2}}\n  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}\n  m_LocalPosition: {{x: 0, y: 0.5, z: 0}}\n  m_LocalScale: {{x: 1, y: 0.1, z: 1}}\n  m_Children: []\n  m_Father: {{fileID: 4}}\n\
          --- !u!33 &33\nMeshFilter:\n  m_GameObject: {{fileID: 2}}\n  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n\
-         --- !u!23 &23\nMeshRenderer:\n  m_GameObject: {{fileID: 2}}\n  m_Enabled: 1\n\
+         --- !u!23 &23\nMeshRenderer:\n  m_GameObject: {{fileID: 2}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 2100000, guid: {wood}, type: 2}}\n\
          --- !u!114 &114\nMonoBehaviour:\n  m_GameObject: {{fileID: 2}}\n  m_Script: {{fileID: 11500000, guid: {script}, type: 3}}\n\
          --- !u!1001 &100\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 4}}\n    m_Modifications:\n{back}    m_RemovedComponents: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {fbx}, type: 3}}\n\
          --- !u!4 &7 stripped\nTransform:\n  m_CorrespondingSourceObject: {{fileID: -8679921383154817045, guid: {fbx},\n    type: 3}}\n  m_PrefabInstance: {{fileID: 100}}\n"
@@ -128,7 +129,37 @@ fn main() {
         format!("{guid}/pathname"),
         format!("Assets/Sample/Folder{:02}/Chair.prefab", folders - 1).as_bytes(),
     );
-    // 3D 表示の確認に使う立方体（obj と、テキスト形式の fbx）
+    // 色の確認に使う材質とテクスチャ（橙と茶の市松模様の tga）
+    let checker = "00000000000000000000000000000a03";
+    let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 24, 0];
+    for bgr in [[40, 130, 240], [20, 70, 150], [20, 70, 150], [40, 130, 240]] {
+        tga.extend_from_slice(&bgr);
+    }
+    let materials = [
+        (
+            wood,
+            "Wood.mat",
+            format!(
+                "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Wood\n  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {{fileID: 2800000, guid: {checker}, type: 3}}\n        m_Scale: {{x: 2, y: 2}}\n        m_Offset: {{x: 0, y: 0}}\n    m_Colors:\n    - _Color: {{r: 1, g: 1, b: 1, a: 1}}\n"
+            )
+            .into_bytes(),
+        ),
+        (
+            "00000000000000000000000000000a02",
+            "Blue.mat",
+            b"%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Blue\n  m_SavedProperties:\n    m_Colors:\n    - _Color: {r: 0.15, g: 0.35, b: 0.9, a: 1}\n".to_vec(),
+        ),
+        (checker, "Checker.tga", tga),
+    ];
+    for (guid, name, body) in materials {
+        add(&mut b, format!("{guid}/asset"), &body);
+        add(
+            &mut b,
+            format!("{guid}/pathname"),
+            format!("Assets/Sample/Folder{:02}/{name}", folders - 1).as_bytes(),
+        );
+    }
+    // 3D 表示の確認に使う立方体（obj と、テキスト形式の fbx。fbx は材質 Blue を持つ）
     for (guid, name, body) in [
         ("0000000000000000000000000000c0b1", "Cube.obj", CUBE_OBJ),
         ("0000000000000000000000000000c0b2", "Cube.fbx", CUBE_FBX),
@@ -193,9 +224,16 @@ Objects:  {
 \t\tProperties70:  {
 \t\t}
 \t}
+\tMaterial: 3000, \"Material::Blue\", \"\" {
+\t\tVersion: 102
+\t\tShadingModel: \"phong\"
+\t\tProperties70:  {
+\t\t}
+\t}
 }
 Connections:  {
 \tC: \"OO\",1000,2000
+\tC: \"OO\",3000,2000
 \tC: \"OO\",2000,0
 }
 ";

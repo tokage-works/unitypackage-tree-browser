@@ -126,8 +126,8 @@ export type PreviewContent =
 
 export type ModelFormat = "fbx" | "obj";
 
-/** 描いた 3D の、メッシュと三角形の数。missing は、パッケージに無いなどで出せなかった形の数 */
-export type ModelStats = { meshes: number; triangles: number; missing: number };
+/** 描いた 3D の、メッシュと三角形の数。missing・missingTextures は、パッケージに無いなどで出せなかった形・テクスチャの数 */
+export type ModelStats = { meshes: number; triangles: number; missing: number; missingTextures: number };
 
 /** シーン・Prefab の構成（Rust の preview が返すもの）。shapes は 3D で見せる形を持つものの数 */
 export type OutlineDto = {

@@ -349,7 +349,7 @@ fn head(mut text: String, limit: usize) -> (String, bool) {
 }
 
 /// tga を png に直す。長い辺が [`MAX_SIDE`] を超えたら縮める。元の幅と高さも返す
-fn tga_to_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+pub(crate) fn tga_to_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Tga);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16384);

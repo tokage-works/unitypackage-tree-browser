@@ -1,7 +1,6 @@
 import { lazy, Suspense } from "react";
 import type { Event } from "../app/machine";
 import type { ViewModel } from "../app/viewmodel";
-import type { ModelSource } from "./ModelView";
 
 // three.js は大きいので、3D を初めて見せるときに読み込む
 const ModelView = lazy(() => import("./ModelView"));
@@ -9,14 +8,12 @@ const ModelView = lazy(() => import("./ModelView"));
 /** 3D の欄（描く所と、その下の説明） */
 function Model3d({
   id,
-  format,
   data,
   caption,
   hint,
   onEvent,
 }: {
   id: number;
-  format: ModelSource;
   data: ArrayBuffer;
   caption: string;
   hint: string;
@@ -25,7 +22,7 @@ function Model3d({
   return (
     <>
       <Suspense fallback={<div className="preview__hint">読み込んでいます…</div>}>
-        <ModelView key={id} id={id} format={format} data={data} onEvent={onEvent} />
+        <ModelView key={id} id={id} data={data} onEvent={onEvent} />
       </Suspense>
       <div className="preview__caption">{caption}</div>
       <div className="preview__caption preview__help">{hint}</div>
@@ -67,7 +64,7 @@ export function PreviewPane({
             </>
           )}
           {b.kind === "model" && (
-            <Model3d id={b.id} format={b.format} data={b.data} caption={b.caption} hint={b.hint} onEvent={onEvent} />
+            <Model3d id={b.id} data={b.data} caption={b.caption} hint={b.hint} onEvent={onEvent} />
           )}
           {b.kind === "outline" && (
             <>
@@ -88,7 +85,6 @@ export function PreviewPane({
                 b.view3d.kind === "ready" ? (
                   <Model3d
                     id={b.view3d.id}
-                    format="scene"
                     data={b.view3d.data}
                     caption={b.view3d.caption}
                     hint={b.view3d.hint}

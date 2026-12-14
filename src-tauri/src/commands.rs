@@ -931,6 +931,78 @@ fn file_index(package: &Package) -> HashMap<&str, (&str, u64)> {
         .collect()
 }
 
+/// 3D の組み立てに使う、パッケージの中の引き方
+struct SceneIndex<'a> {
+    package: &'a Package,
+    /// GUID → ノードの番号
+    files: HashMap<&'a str, usize>,
+    /// .mat のファイル名（拡張子を除く）→ ノードの番号
+    materials: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> SceneIndex<'a> {
+    fn new(package: &'a Package) -> Self {
+        let mut files = HashMap::new();
+        let mut materials: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, n) in package.tree.nodes.iter().enumerate() {
+            if n.kind != Kind::File {
+                continue;
+            }
+            let Some(a) = n.asset else {
+                continue;
+            };
+            files.insert(package.assets[a].guid.as_str(), i);
+            let len = n.name.len();
+            if len > 4
+                && n.name.is_char_boundary(len - 4)
+                && n.name[len - 4..].eq_ignore_ascii_case(".mat")
+            {
+                materials.entry(&n.name[..len - 4]).or_default().push(i);
+            }
+        }
+        Self {
+            package,
+            files,
+            materials,
+        }
+    }
+
+    /// 根元からのフォルダの並び
+    fn ancestors(&self, mut i: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        while let Some(p) = self.package.tree.nodes[i].parent {
+            out.push(p);
+            i = p;
+        }
+        out.reverse();
+        out
+    }
+}
+
+impl uptb_core::scene::Index for SceneIndex<'_> {
+    fn file(&self, guid: &str) -> Option<(String, u64)> {
+        let n = &self.package.tree.nodes[*self.files.get(guid)?];
+        Some((n.name.clone(), n.size))
+    }
+
+    fn material_named(&self, name: &str, near: &str) -> Option<String> {
+        let candidates = self.materials.get(name)?;
+        let near = self
+            .files
+            .get(near)
+            .map(|&i| self.ancestors(i))
+            .unwrap_or_default();
+        // 同じフォルダの並びを長く共有するもの（モデルに近いもの）を選ぶ
+        let best = candidates.iter().max_by_key(|&&c| {
+            let a = self.ancestors(c);
+            let shared = a.iter().zip(&near).take_while(|(x, y)| x == y).count();
+            (shared, std::cmp::Reverse(a.len()))
+        })?;
+        let a = self.package.tree.nodes[*best].asset?;
+        Some(self.package.assets[a].guid.clone())
+    }
+}
+
 /// 次のプレビューの依頼で中止する印を立て直す（読みかけのものは中止する）
 fn fresh_preview_job(state: &AppState) -> Arc<AtomicBool> {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -956,17 +1028,22 @@ struct SceneNodeDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum SceneShapeDto {
+    /// `materials` は材質の番号（スロットの順。null は分からないもの）
     Builtin {
         name: &'static str,
+        materials: Vec<Option<usize>>,
     },
     Mesh {
         asset: usize,
         names: Vec<String>,
+        materials: Vec<Option<usize>>,
     },
     Model {
         asset: usize,
         hidden: Vec<String>,
         overrides: Vec<SceneOverrideDto>,
+        renderers: Vec<SceneRendererDto>,
+        single: Vec<Option<usize>>,
     },
 }
 
@@ -978,6 +1055,18 @@ struct SceneOverrideDto {
 }
 
 #[derive(Serialize)]
+struct SceneRendererDto {
+    name: String,
+    materials: Vec<Option<usize>>,
+}
+
+#[derive(Serialize)]
+struct SceneNamedDto {
+    name: String,
+    material: usize,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SceneAssetDto {
     format: &'static str,
@@ -986,18 +1075,47 @@ struct SceneAssetDto {
     length: usize,
     use_file_scale: bool,
     global_scale: f32,
+    /// モデルの中の材質の名前 → 材質の番号
+    materials: Vec<SceneNamedDto>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneMaterialDto {
+    /// sRGB の r g b a
+    color: [f32; 4],
+    texture: Option<usize>,
+    /// 繰り返し x y、ずらし x y
+    tiling: [f32; 4],
+    /// "opaque"・"cutout"・"blend"
+    alpha: &'static str,
+    cutoff: f32,
+    /// "front"・"back"・"double"
+    side: &'static str,
+}
+
+#[derive(Serialize)]
+struct SceneTextureDto {
+    mime: &'static str,
+    offset: usize,
+    length: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SceneHeaderDto {
     nodes: Vec<SceneNodeDto>,
     assets: Vec<SceneAssetDto>,
+    materials: Vec<SceneMaterialDto>,
+    textures: Vec<SceneTextureDto>,
     missing: u32,
+    missing_textures: u32,
 }
 
 /// 組み立てたシーンを、画面へ渡す1つのバイト列にする。
-/// 見出し（JSON）の長さ（u32 リトルエンディアン）、見出し、モデルの中身を順に並べる
+/// 見出し（JSON）の長さ（u32 リトルエンディアン）、見出し、モデルの中身、テクスチャの中身を順に並べる
 fn encode_scene(scene: uptb_core::scene::Scene) -> Vec<u8> {
+    use uptb_core::material::{Alpha, Side};
     use uptb_core::scene::OutShape;
     let mut offset = 0;
     let assets = scene
@@ -1010,9 +1128,50 @@ fn encode_scene(scene: uptb_core::scene::Scene) -> Vec<u8> {
                 length: a.bytes.len(),
                 use_file_scale: a.use_file_scale,
                 global_scale: a.global_scale,
+                materials: a
+                    .materials
+                    .iter()
+                    .map(|(name, material)| SceneNamedDto {
+                        name: name.clone(),
+                        material: *material,
+                    })
+                    .collect(),
             };
             offset += a.bytes.len();
             dto
+        })
+        .collect();
+    let textures = scene
+        .textures
+        .iter()
+        .map(|t| {
+            let dto = SceneTextureDto {
+                mime: t.mime,
+                offset,
+                length: t.bytes.len(),
+            };
+            offset += t.bytes.len();
+            dto
+        })
+        .collect();
+    let materials = scene
+        .materials
+        .iter()
+        .map(|m| SceneMaterialDto {
+            color: m.color,
+            texture: m.texture,
+            tiling: m.tiling,
+            alpha: match m.alpha {
+                Alpha::Opaque => "opaque",
+                Alpha::Cutout => "cutout",
+                Alpha::Blend => "blend",
+            },
+            cutoff: m.cutoff,
+            side: match m.side {
+                Side::Front => "front",
+                Side::Back => "back",
+                Side::Double => "double",
+            },
         })
         .collect();
     let nodes = scene
@@ -1025,12 +1184,24 @@ fn encode_scene(scene: uptb_core::scene::Scene) -> Vec<u8> {
                 bone: n.bone,
                 t: [p[0], p[1], p[2], r[0], r[1], r[2], r[3], s[0], s[1], s[2]],
                 shape: n.shape.map(|s| match s {
-                    OutShape::Builtin(name) => SceneShapeDto::Builtin { name },
-                    OutShape::Mesh { asset, names } => SceneShapeDto::Mesh { asset, names },
+                    OutShape::Builtin { name, materials } => {
+                        SceneShapeDto::Builtin { name, materials }
+                    }
+                    OutShape::Mesh {
+                        asset,
+                        names,
+                        materials,
+                    } => SceneShapeDto::Mesh {
+                        asset,
+                        names,
+                        materials,
+                    },
                     OutShape::Model {
                         asset,
                         hidden,
                         overrides,
+                        renderers,
+                        single,
                     } => SceneShapeDto::Model {
                         asset,
                         hidden,
@@ -1038,6 +1209,11 @@ fn encode_scene(scene: uptb_core::scene::Scene) -> Vec<u8> {
                             .into_iter()
                             .map(|(name, path, value)| SceneOverrideDto { name, path, value })
                             .collect(),
+                        renderers: renderers
+                            .into_iter()
+                            .map(|(name, materials)| SceneRendererDto { name, materials })
+                            .collect(),
+                        single,
                     },
                 }),
             }
@@ -1046,7 +1222,10 @@ fn encode_scene(scene: uptb_core::scene::Scene) -> Vec<u8> {
     let header = serde_json::to_vec(&SceneHeaderDto {
         nodes,
         assets,
+        materials,
+        textures,
         missing: scene.missing,
+        missing_textures: scene.missing_textures,
     })
     .unwrap_or_default();
     let mut out = Vec::with_capacity(4 + header.len() + offset);
@@ -1054,6 +1233,9 @@ fn encode_scene(scene: uptb_core::scene::Scene) -> Vec<u8> {
     out.extend_from_slice(&header);
     for a in scene.assets {
         out.extend_from_slice(&a.bytes);
+    }
+    for t in scene.textures {
+        out.extend_from_slice(&t.bytes);
     }
     out
 }
@@ -1080,9 +1262,8 @@ pub fn preview_scene(
             return Err("この種類のファイルは、3D で表示できません".into());
         }
         let cancel = fresh_preview_job(&state);
-        let files = file_index(&package);
-        let lookup = |g: &str| files.get(g).map(|(n, s)| ((*n).to_owned(), *s));
-        match uptb_core::scene::assemble(&package.path, &asset.guid, &lookup, &cancel) {
+        let index = SceneIndex::new(&package);
+        match uptb_core::scene::assemble(&package.path, &asset.guid, &index, &cancel) {
             Ok(Some(scene)) if !scene.nodes.is_empty() => {
                 Ok(tauri::ipc::Response::new(encode_scene(scene)))
             }
@@ -1096,7 +1277,8 @@ pub fn preview_scene(
     })
 }
 
-/// 3D モデルの中身を、バイト列のまま画面へ渡す（preview が Model を返したあとに呼ばれる）。
+/// 3D モデルを、それ1つを置いたシーンとして画面へ渡す（preview が Model を返したあとに呼ばれる）。
+/// 色は、モデルの中の材質と同じ名前の .mat から取る。
 /// プレビューと同じく、次の依頼が来たら読みかけのものは中止する
 #[tauri::command(async)]
 pub fn preview_model(
@@ -1120,9 +1302,12 @@ pub fn preview_model(
             return Err("この種類のファイルは、中を表示できません".into());
         }
         let cancel = fresh_preview_job(&state);
-        match uptb_core::preview::read_model(&package.path, &asset.guid, &cancel) {
-            Ok(Some(bytes)) => Ok(tauri::ipc::Response::new(bytes)),
-            Ok(None) => Err("パッケージの中に見つかりませんでした".into()),
+        let index = SceneIndex::new(&package);
+        match uptb_core::scene::assemble_model(&package.path, &asset.guid, &index, &cancel) {
+            Ok(scene) if !scene.assets.is_empty() => {
+                Ok(tauri::ipc::Response::new(encode_scene(scene)))
+            }
+            Ok(_) => Err("パッケージの中に見つかりませんでした".into()),
             Err(uptb_core::Error::Cancelled) => Err("中止しました".into()),
             Err(e) => {
                 log::failure("preview_model", e.kind());

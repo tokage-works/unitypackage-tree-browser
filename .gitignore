@@ -1,0 +1,12 @@
+.env
+.env.*
+node_modules/
+.venv/
+__pycache__/
+dist/
+src-tauri/target/
+src-tauri/gen/
+out/
+*.local.md
+samples/
+.claude/

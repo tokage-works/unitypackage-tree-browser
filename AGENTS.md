@@ -1,0 +1,25 @@
+# unitypackage-tree-browser
+
+## やりたいこと
+
+unitypackageを展開するツール。
+
+Explzhのように、そのままエクスプローラー風で表示、DnDでフォルダに展開、など出来て欲しい。
+
+## 使うスキル
+
+- Rust と Tauri の設定は `tauri-app`、WebView の中は `webview2-app` スキルに従う。作業を始める前に両方を読み込む
+- 公開の作業は `github-publish` スキル（公開先は Organization `tokage-works`）
+
+## 決めたこと
+
+- Tauri v2（1exe で配れることを重視。対象は Windows 11 だけ）。配布は Velopack と、exe 単体の両方
+- 公開先は GitHub の `tokage-works/unitypackage-tree-browser`。公開への切り替えはユーザーが行う
+- identifier は `io.github.tokage-works.unitypackage-tree-browser`（変えない）。Velopack の packId はこれと別の名前にする
+- .meta は既定では出さない（ツールバーの「.meta も出す」で切り替え、設定に残す）
+- unitypackage の読み書きは `src-tauri/core`（Tauri に依存しない。`npm run test:rust` で試す）。gzip は途中から読めないので、開くときは索引だけを作り、展開のたびに頭から読み直す（1GB で読み込み 0.6 秒、全展開 6 秒）
+- `pathname` の `..`・絶対パスは展開しない。Windows で使えない文字・名前は置き換える（`core/src/sanitize.rs`）
+- エクスプローラーへのドラッグは、選んだものを `%TEMP%\unitypackage-tree-browser\<プロセス番号>\drag\` に書き出してから、`SHCreateDataObject` ＋ `SHDoDragDrop` で始める。書き出している間にボタンが離されたら始めない。一時フォルダは次の起動時に消す
+- 画面は Root（`src/app/`）の状態機械が唯一の仲介役。View は props を描き、操作を親へ上げるだけ
+- unsafe は `src-tauri/src/win.rs`・`shell.rs`・`lib.rs`（fatal）だけに置く
+- cargo は直接動かさず、npm scripts（`scripts/with-target.mjs` 経由）で動かす。target は `%LOCALAPPDATA%\unitypackage-tree-browser\target`

@@ -1,0 +1,214 @@
+import { describe, expect, it } from "vitest";
+import { type Event, initialState, type State, transition } from "./machine";
+import type { NodeDto, PackageDto } from "./types";
+import { formatSize, versionLabel } from "./viewmodel";
+
+function node(parent: number, name: string, dir: boolean, extra: Partial<NodeDto> = {}): NodeDto {
+  return { parent, name, dir, size: dir ? 0 : 100, files: dir ? 0 : 1, guid: "", meta: true, preview: false, mtime: 0, ...extra };
+}
+
+/** pkg / Assets / Chara / {Tex/, body.fbx, mat.mat(preview)}, Assets/readme.txt */
+const PKG: PackageDto = {
+  id: 7,
+  path: "C:\\p\\test.unitypackage",
+  name: "test.unitypackage",
+  size: 1000,
+  nodes: [
+    node(-1, "test.unitypackage", true),
+    node(0, "Assets", true),
+    node(1, "Chara", true),
+    node(2, "Tex", true),
+    node(2, "body.fbx", false),
+    node(2, "mat.mat", false, { preview: true }),
+    node(1, "readme.txt", false),
+    node(3, "face10.png", false),
+    node(3, "face9.png", false),
+  ],
+  issues: { unsafePaths: 0, duplicates: 0, noPathname: 0 },
+};
+
+function run(state: State, ...events: Event[]) {
+  let s = state;
+  const effects = [];
+  for (const e of events) {
+    const r = transition(s, e);
+    s = r.state;
+    effects.push(...r.effects);
+  }
+  return { state: s, effects };
+}
+
+const context = (startupPath: string | null = null): Event => ({
+  type: "contextLoaded",
+  context: { version: "0.1.0", build: null, settings: { dest: "C:\\out", includeMeta: false }, notices: [], startupPath },
+});
+
+function opened(): State {
+  return run(initialState, context(), { type: "pathsDropped", paths: [PKG.path] }, { type: "packageOpened", pkg: PKG })
+    .state;
+}
+
+describe("開く", () => {
+  it("落としたパッケージを開き、中身が1つのフォルダーなら降りる", () => {
+    const r1 = run(initialState, context(), { type: "pathsDropped", paths: ["C:\\a.txt", PKG.path] });
+    expect(r1.state.phase).toBe("opening");
+    expect(r1.effects).toContainEqual({ type: "open", path: PKG.path });
+    const r2 = transition(r1.state, { type: "packageOpened", pkg: PKG });
+    expect(r2.state.phase).toBe("ready");
+    expect(r2.state.folder).toBe(1);
+    expect(r2.state.expanded).toEqual(expect.arrayContaining([0]));
+    expect(r2.effects[0]).toMatchObject({ type: "loadKinds" });
+  });
+
+  it("起動の引数のパッケージを開く", () => {
+    const r = run(initialState, context(PKG.path));
+    expect(r.effects).toContainEqual({ type: "open", path: PKG.path });
+  });
+
+  it("開いている最中に別のものが来たら、中止して切り替える", () => {
+    const r1 = run(initialState, context(), { type: "pathsDropped", paths: ["C:\\a.unitypackage"] });
+    const r2 = run(r1.state, { type: "pathsDropped", paths: ["C:\\b.unitypackage"] }, { type: "pathsDropped", paths: ["C:\\c.unitypackage"] });
+    expect(r2.effects).toEqual([{ type: "cancel" }]);
+    expect(r2.state.pendingOpen).toBe("C:\\c.unitypackage");
+    const r3 = transition(r2.state, { type: "openFailed", message: "中止しました" });
+    expect(r3.effects).toEqual([{ type: "open", path: "C:\\c.unitypackage" }]);
+    expect(r3.state.notices).toEqual([]);
+  });
+
+  it("展開中は開かない", () => {
+    const s = run(opened(), { type: "rowClicked", id: 6, ctrl: false, shift: false }, { type: "extractSelectedClicked" }).state;
+    expect(s.phase).toBe("extracting");
+    const r = transition(s, { type: "pathsDropped", paths: ["C:\\x.unitypackage"] });
+    expect(r.effects).toEqual([]);
+    expect(r.state.phase).toBe("extracting");
+  });
+});
+
+describe("選ぶ", () => {
+  it("Shift で範囲を選び、Ctrl で足し引きする", () => {
+    let s = run(opened(), { type: "treeNodeClicked", id: 2 }).state;
+    s = run(s, { type: "rowClicked", id: 3, ctrl: false, shift: false }, { type: "rowClicked", id: 5, ctrl: false, shift: true }).state;
+    expect(s.selection).toEqual([3, 4, 5]);
+    s = run(s, { type: "rowClicked", id: 4, ctrl: true, shift: false }).state;
+    expect(s.selection).toEqual([3, 5]);
+  });
+
+  it("数字は数として並べる", () => {
+    const s = run(opened(), { type: "treeNodeClicked", id: 3 }, { type: "listKey", key: "home", shift: false, page: 1 }).state;
+    expect(s.focus).toBe(8); // face9 が face10 より先
+  });
+
+  it("プレビューのある1つを選ぶと取りに行く", () => {
+    const r = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 5, ctrl: false, shift: false });
+    expect(r.effects).toContainEqual({ type: "loadPreview", packageId: 7, id: 5 });
+    const s = transition(r.state, { type: "previewLoaded", id: 5, url: "data:x" }).state;
+    expect(s.preview).toEqual({ id: 5, url: "data:x" });
+  });
+
+  it("フォルダーを Enter で開き、Backspace で戻る", () => {
+    let s = run(opened(), { type: "rowClicked", id: 2, ctrl: false, shift: false }, { type: "listKey", key: "enter", shift: false, page: 1 }).state;
+    expect(s.folder).toBe(2);
+    s = transition(s, { type: "listKey", key: "back", shift: false, page: 1 }).state;
+    expect(s.folder).toBe(1);
+  });
+});
+
+describe("展開", () => {
+  it("選んだものを、今のフォルダーから見た形で展開する", () => {
+    const r = run(opened(), { type: "rowClicked", id: 6, ctrl: false, shift: false }, { type: "extractSelectedClicked" });
+    expect(r.effects).toContainEqual({
+      type: "extract",
+      request: { packageId: 7, base: 1, ids: [6], dest: "C:\\out", includeMeta: false, onConflict: "ask" },
+    });
+  });
+
+  it("同じ名前があれば確かめてから、選んだやり方で出し直す", () => {
+    const s = run(opened(), { type: "extractAllClicked" }).state;
+    const r1 = transition(s, { type: "extractFinished", outcome: { kind: "conflicts", count: 2, samples: ["a", "b"] } });
+    expect(r1.state.modal).toMatchObject({ type: "conflict", count: 2 });
+    expect(r1.state.phase).toBe("ready");
+    const r2 = transition(r1.state, { type: "conflictChosen", choice: "skip" });
+    expect(r2.effects).toEqual([
+      { type: "extract", request: { packageId: 7, base: 0, ids: [1], dest: "C:\\out", includeMeta: false, onConflict: "skip" } },
+    ]);
+    const r3 = transition(r2.state, {
+      type: "extractFinished",
+      outcome: { kind: "done", written: 3, skipped: 2, missing: 0, dest: "C:\\out" },
+    });
+    expect(r3.state.phase).toBe("ready");
+    expect(r3.state.notices.at(-1)).toMatchObject({ kind: "info", reveal: "C:\\out" });
+  });
+
+  it("展開先が無ければ選ばせる", () => {
+    const s = { ...opened(), destDraft: "  " };
+    const r = transition(s, { type: "extractAllClicked" });
+    expect(r.effects).toEqual([{ type: "pickDest", current: "" }]);
+    expect(r.state.phase).toBe("ready");
+  });
+
+  it("中止したら中止の知らせだけを出す", () => {
+    const s = run(opened(), { type: "extractAllClicked" }, { type: "cancelClicked" }).state;
+    const r = transition(s, { type: "extractFailed", message: "中止しました" });
+    expect(r.state.phase).toBe("ready");
+    expect(r.state.notices.at(-1)).toMatchObject({ kind: "info", text: "展開を中止しました" });
+  });
+});
+
+describe("ドラッグ", () => {
+  it("選んでいない行をつかんだら、その行だけをドラッグする", () => {
+    const s = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 4, ctrl: false, shift: false }).state;
+    const r = transition(s, { type: "rowDragStarted", id: 3 });
+    expect(r.state.phase).toBe("dragging");
+    expect(r.state.selection).toEqual([3]);
+    expect(r.effects).toContainEqual({ type: "drag", request: { packageId: 7, base: 2, ids: [3], includeMeta: false } });
+  });
+
+  it("ドラッグ中に自分の上へ落ちたものは開かない", () => {
+    const s = run(opened(), { type: "rowDragStarted", id: 6 }).state;
+    const r = transition(s, { type: "pathsDropped", paths: ["C:\\Temp\\readme.txt"] });
+    expect(r.effects).toEqual([]);
+    expect(r.state.phase).toBe("dragging");
+    expect(transition(r.state, { type: "dragFinished", outcome: { dropped: true, released: false } }).state.phase).toBe("ready");
+  });
+
+  it("展開中はドラッグを始めない", () => {
+    const s = run(opened(), { type: "extractAllClicked" }).state;
+    expect(transition(s, { type: "rowDragStarted", id: 6 }).effects).toEqual([]);
+  });
+});
+
+describe("ESC", () => {
+  it("開いているものを順に閉じ、何も無ければ終了する", () => {
+    let r = run(opened(), { type: "menuClicked", menu: "file" }, { type: "escapePressed" });
+    expect(r.state.menu).toBeNull();
+    expect(r.effects).toEqual([]);
+    r = run(r.state, { type: "aboutClicked" }, { type: "escapePressed" });
+    expect(r.state.modal.type).toBe("none");
+    expect(r.effects).toEqual([]);
+    r = run(r.state, { type: "filterChanged", text: "abc" }, { type: "escapePressed" });
+    expect(r.state.filter).toBe("");
+    expect(r.effects).toEqual([]);
+    expect(transition(r.state, { type: "escapePressed" }).effects).toEqual([{ type: "quit" }]);
+  });
+
+  it("処理中は終了せずに中止する", () => {
+    const s = run(opened(), { type: "extractAllClicked" }).state;
+    expect(transition(s, { type: "escapePressed" }).effects).toEqual([{ type: "cancel" }]);
+    expect(transition(s, { type: "quitClicked" }).effects).toEqual([]);
+  });
+});
+
+describe("表示", () => {
+  it("大きさは KB で切り上げる", () => {
+    expect(formatSize(0)).toBe("0 KB");
+    expect(formatSize(1)).toBe("1 KB");
+    expect(formatSize(1536 * 1024)).toBe("1,536 KB");
+  });
+
+  it("開発中のビルドはそう書く", () => {
+    expect(versionLabel("0.1.0", null)).toBe("v0.1.0 · 開発中");
+    expect(versionLabel("0.1.0", { version: "0.1.0", builtAt: 0, commit: "abc1234", dirty: true })).toMatch(
+      /^v0\.1\.0 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · abc1234（未コミットの変更あり）$/,
+    );
+  });
+});

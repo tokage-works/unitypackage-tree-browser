@@ -1,0 +1,58 @@
+import { useEffect } from "react";
+import { useRootPresenter } from "../app/presenter";
+import { viewModel } from "../app/viewmodel";
+import { Dialogs } from "./Dialogs";
+import { DestBar } from "./DestBar";
+import { EmptyState } from "./EmptyState";
+import { FileList } from "./FileList";
+import { MenuBar } from "./MenuBar";
+import { Notices } from "./Notices";
+import { PreviewPane } from "./PreviewPane";
+import { Splitter } from "./Splitter";
+import { StatusBar } from "./StatusBar";
+import { Toolbar } from "./Toolbar";
+import { TreePane } from "./TreePane";
+
+/** Root。状態は Presenter（状態機械）だけが持ち、子には表示用の値と onEvent を渡す */
+export function App() {
+  const { state, dispatch } = useRootPresenter();
+  const vm = viewModel(state);
+
+  // ウィンドウ全体のキー：Esc と Ctrl+O は、どこにフォーカスがあっても受ける
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") dispatch({ type: "escapePressed" });
+      else if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        dispatch({ type: "openClicked" });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dispatch]);
+
+  return (
+    <div className="app">
+      <MenuBar props={vm.menu} onEvent={dispatch} />
+      <Toolbar props={vm.toolbar} progress={vm.progress} onEvent={dispatch} />
+      <DestBar props={vm.dest} onEvent={dispatch} />
+      <Notices notices={vm.notices} onEvent={dispatch} />
+      <main className="body">
+        {vm.tree && vm.list ? (
+          <>
+            <TreePane props={vm.tree} onEvent={dispatch} />
+            <Splitter width={vm.tree.width} onEvent={dispatch} />
+            <FileList props={vm.list} onEvent={dispatch} />
+            {vm.preview && <PreviewPane props={vm.preview} />}
+          </>
+        ) : (
+          <EmptyState starting={vm.phase === "starting" || vm.phase === "opening"} onEvent={dispatch} />
+        )}
+      </main>
+      <StatusBar props={vm.status} />
+      <Dialogs modal={vm.modal} version={vm.status.version} onEvent={dispatch} />
+      {vm.dropOverlay && <div className="drop-overlay">ここに落とすと開きます</div>}
+    </div>
+  );
+}

@@ -1,0 +1,250 @@
+//! Windows の API を呼ぶ所（unsafe はこのファイルと shell.rs・lib.rs の fatal だけに置く）。
+//!
+//! - ファイルの種類ごとのアイコンと種類名（SHGetFileInfoW）
+//! - エクスプローラーへのドラッグ（SHCreateDataObject ＋ SHDoDragDrop）
+//! - ファイルを関連付けで開く・フォルダを開く（ShellExecuteW）
+
+use std::path::Path;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, HBITMAP,
+    HGDIOBJ, ReleaseDC,
+};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize, IDataObject,
+};
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::{
+    ILFindLastID, ILFree, SHCreateDataObject, SHDoDragDrop, SHFILEINFOW, SHGFI_ICON,
+    SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHParseDisplayName,
+    ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, GetIconInfo, GetSystemMetrics, ICONINFO, SM_SWAPBUTTON, SW_SHOWNORMAL,
+};
+use windows_core::{HSTRING, PCWSTR, w};
+
+/// COM を STA で初めて、抜けるときに閉じる（初めたときだけ）
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn new() -> Self {
+        // SAFETY: 引数は定数。結果が成功（S_OK・S_FALSE）のときだけ、Drop で閉じる
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: 同じスレッドで成功した CoInitializeEx と対にする
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// 種類ごとのアイコン（PNG）と種類名
+pub struct FileKind {
+    pub png: Option<Vec<u8>>,
+    pub type_name: String,
+}
+
+/// 拡張子（`.png` の形。フォルダなら None）のアイコンと種類名を取る。
+/// ファイルが実在しなくてよい（SHGFI_USEFILEATTRIBUTES）
+pub fn file_kind(ext: Option<&str>) -> FileKind {
+    let _com = ComGuard::new();
+    let (name, attr) = match ext {
+        Some(e) => (HSTRING::from(format!("x{e}")), FILE_ATTRIBUTE_NORMAL),
+        None => (HSTRING::from("folder"), FILE_ATTRIBUTE_DIRECTORY),
+    };
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: info は呼び出しの間生きていて、大きさを正しく渡している
+    let ok = unsafe {
+        SHGetFileInfoW(
+            &name,
+            attr,
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_SMALLICON | SHGFI_TYPENAME,
+        )
+    };
+    let type_name = utf16_until_nul(&info.szTypeName);
+    if ok == 0 || info.hIcon.is_invalid() {
+        return FileKind {
+            png: None,
+            type_name,
+        };
+    }
+    let png = icon_png(info.hIcon);
+    // SAFETY: SHGetFileInfoW が返したアイコンは、呼んだ側が破棄する
+    unsafe {
+        let _ = DestroyIcon(info.hIcon);
+    }
+    FileKind { png, type_name }
+}
+
+fn utf16_until_nul(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// ビットマップを持ち、Drop で消す
+struct Bitmap(HBITMAP);
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: GetIconInfo が作ったビットマップは、呼んだ側が消す
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(self.0.0));
+            }
+        }
+    }
+}
+
+/// ビットマップの画素を、上から下への BGRA で読む
+fn bitmap_bgra(bmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+    // SAFETY: 画面の DC は読み終えたら返す。bmi と buf は呼び出しの間生きている
+    unsafe {
+        let dc = GetDC(None);
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // 1回目で大きさを知る
+        if GetDIBits(dc, bmp, 0, 0, None, &mut bmi, DIB_RGB_COLORS) == 0 {
+            ReleaseDC(None, dc);
+            return None;
+        }
+        let w = bmi.bmiHeader.biWidth.unsigned_abs();
+        let h = bmi.bmiHeader.biHeight.unsigned_abs();
+        if w == 0 || h == 0 || w > 256 || h > 256 {
+            ReleaseDC(None, dc);
+            return None;
+        }
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB.0;
+        bmi.bmiHeader.biHeight = -(h as i32);
+        bmi.bmiHeader.biSizeImage = 0;
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let lines = GetDIBits(
+            dc,
+            bmp,
+            0,
+            h,
+            Some(buf.as_mut_ptr().cast()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(None, dc);
+        (lines as u32 == h).then_some((w, h, buf))
+    }
+}
+
+/// アイコンを PNG にする。透明度を持たない古いアイコンは、マスクから透明度を作る
+fn icon_png(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<Vec<u8>> {
+    let mut ii = ICONINFO::default();
+    // SAFETY: ii は呼び出しの間生きている。中のビットマップは Bitmap が消す
+    unsafe { GetIconInfo(icon, &mut ii) }.ok()?;
+    let color = Bitmap(ii.hbmColor);
+    let mask = Bitmap(ii.hbmMask);
+    let (w, h, mut px) = bitmap_bgra(color.0)?;
+    if px.chunks(4).all(|p| p[3] == 0) {
+        let (mw, mh, m) = bitmap_bgra(mask.0)?;
+        if (mw, mh) != (w, h) {
+            return None;
+        }
+        for (p, q) in px.chunks_mut(4).zip(m.chunks(4)) {
+            p[3] = if q[0] == 0 { 255 } else { 0 };
+        }
+    }
+    for p in px.chunks_mut(4) {
+        p.swap(0, 2);
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().ok()?;
+        writer.write_image_data(&px).ok()?;
+    }
+    Some(out)
+}
+
+/// マウスの主ボタン（左利きの設定なら右）が今押されているか
+pub fn primary_button_down() -> bool {
+    // SAFETY: 引数のない取得・定数の引数だけ
+    unsafe {
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        (GetAsyncKeyState(key.0 as i32) as u16 & 0x8000) != 0
+    }
+}
+
+/// PIDL を持ち、Drop で解放する
+struct Pidl(*mut ITEMIDLIST);
+
+impl Drop for Pidl {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: SHParseDisplayName が割り当てたもの
+            unsafe { ILFree(Some(self.0)) };
+        }
+    }
+}
+
+fn parse(path: &Path) -> windows_core::Result<Pidl> {
+    let name = HSTRING::from(path.as_os_str());
+    let mut pidl = std::ptr::null_mut();
+    // SAFETY: name は呼び出しの間生きている。返った PIDL は Pidl が解放する
+    unsafe { SHParseDisplayName(&name, None, &mut pidl, 0, None)? };
+    Ok(Pidl(pidl))
+}
+
+/// 同じフォルダ `parent` にあるファイル・フォルダ `items` を、エクスプローラーへドラッグする。
+/// メインスレッド（OLE を初めた UI スレッド）から呼ぶ。終わるまで戻らない。
+/// 落とされたら true（コピーだけを許す）
+pub fn drag_out(hwnd: HWND, parent: &Path, items: &[&Path]) -> windows_core::Result<bool> {
+    let folder = parse(parent)?;
+    let children: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<Result<_, _>>()?;
+    // SAFETY: 子の PIDL の最後の部品は、それぞれの Pidl が生きている間有効
+    let relative: Vec<*const ITEMIDLIST> = children
+        .iter()
+        .map(|c| unsafe { ILFindLastID(c.0) } as *const ITEMIDLIST)
+        .collect();
+    // SAFETY: PIDL はすべて呼び出しの間生きている
+    let data: IDataObject = unsafe { SHCreateDataObject(Some(folder.0), Some(&relative), None)? };
+    // SAFETY: data は呼び出しの間生きている。ドロップ元は Shell の既定のものを使う
+    let effect: DROPEFFECT = unsafe { SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY)? };
+    Ok(effect.0 & DROPEFFECT_COPY.0 != 0)
+}
+
+/// 関連付けで開く（フォルダならエクスプローラーで開く）
+pub fn shell_open(path: &Path) -> bool {
+    let _com = ComGuard::new();
+    let file = HSTRING::from(path.as_os_str());
+    // SAFETY: 文字列は呼び出しの間生きている
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &file,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    r.0 as isize > 32
+}

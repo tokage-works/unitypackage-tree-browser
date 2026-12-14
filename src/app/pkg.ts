@@ -1,0 +1,82 @@
+// 開いたパッケージのツリーを、画面で引きやすい形にする（純粋な関数だけ）
+
+import type { NodeDto, PackageDto } from "./types";
+
+export const ROOT = 0;
+
+export interface Pkg {
+  id: number;
+  path: string;
+  name: string;
+  size: number;
+  nodes: NodeDto[];
+  /** 子の番号。フォルダが先、名前の順 */
+  children: number[][];
+  issues: PackageDto["issues"];
+}
+
+/** 名前の比べ方。エクスプローラーと同じく、数字は数として並べ、大文字小文字は区別しない */
+export const collator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
+
+export function byKindThenName(nodes: NodeDto[]) {
+  return (a: number, b: number) => {
+    const na = nodes[a];
+    const nb = nodes[b];
+    if (na.dir !== nb.dir) return na.dir ? -1 : 1;
+    return collator.compare(na.name, nb.name);
+  };
+}
+
+export function toPkg(dto: PackageDto): Pkg {
+  const children: number[][] = dto.nodes.map(() => []);
+  dto.nodes.forEach((n, i) => {
+    if (n.parent >= 0 && n.parent < dto.nodes.length) children[n.parent].push(i);
+  });
+  const cmp = byKindThenName(dto.nodes);
+  for (const c of children) c.sort(cmp);
+  return { id: dto.id, path: dto.path, name: dto.name, size: dto.size, nodes: dto.nodes, children, issues: dto.issues };
+}
+
+/** 根から `id` までの番号（根と `id` を含む） */
+export function ancestry(pkg: Pkg, id: number): number[] {
+  const out: number[] = [];
+  for (let cur = id; cur >= 0 && cur < pkg.nodes.length; cur = pkg.nodes[cur].parent) out.push(cur);
+  return out.reverse();
+}
+
+/** 表示用のパス（根の名前は含めない。`Assets/Foo`） */
+export function displayPath(pkg: Pkg, id: number): string {
+  return ancestry(pkg, id)
+    .slice(1)
+    .map((i) => pkg.nodes[i].name)
+    .join("/");
+}
+
+/** 拡張子（`.png` の形、小文字）。無ければ空 */
+export function extOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot).toLowerCase() : "";
+}
+
+/** `id` の下にあるすべての番号（`id` は含まない） */
+export function descendants(pkg: Pkg, id: number): number[] {
+  const out: number[] = [];
+  const stack = [...pkg.children[id]].reverse();
+  for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
+    out.push(cur);
+    for (let i = pkg.children[cur].length - 1; i >= 0; i--) stack.push(pkg.children[cur][i]);
+  }
+  return out;
+}
+
+/** アイコンと種類名を引くためのキー。フォルダは空、拡張子の無いファイルは `.` */
+export function kindKey(node: NodeDto): string {
+  return node.dir ? "" : extOf(node.name) || ".";
+}
+
+/** パッケージに出てくるキー（フォルダを表す空文字を含む） */
+export function kindKeys(pkg: Pkg): string[] {
+  const set = new Set<string>([""]);
+  for (const n of pkg.nodes) set.add(kindKey(n));
+  return [...set];
+}

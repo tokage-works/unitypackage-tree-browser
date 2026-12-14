@@ -1,0 +1,809 @@
+//! 画面から呼ぶコマンド。時間のかかるものは UI スレッドの外で動かし（`async`）、失敗は日本語の文で返す。
+//! 画面から来た値は信用せず、ここで確かめる。
+//!
+//! 時間のかかる処理（開く・展開・ドラッグ前の書き出し）は同時に1つだけ（[`Job`]）。
+//! 進み具合は [`EVENT_PROGRESS`] で知らせ、[`cancel_job`] で中止できる。
+
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+use uptb_core::extract::{self, Options};
+use uptb_core::reader::{self, Asset};
+use uptb_core::tree::{self, Kind, Tree};
+
+use crate::messages::{describe_io, extract_message, open_message};
+use crate::settings::{self, Settings};
+use crate::{log, win};
+
+pub const EVENT_PROGRESS: &str = "job-progress";
+pub const EVENT_OPEN_PATH: &str = "open-path";
+
+/// 開いているパッケージ
+pub struct Package {
+    pub id: u64,
+    pub path: PathBuf,
+    pub assets: Vec<Asset>,
+    pub tree: Tree,
+}
+
+pub struct AppState {
+    pub config_path: PathBuf,
+    pub settings: Mutex<Settings>,
+    /// 設定ファイルを読めなかった（ロック・権限）ときは false。上書きで消さないため
+    pub settings_writable: bool,
+    pub notices: Mutex<Vec<String>>,
+    /// 起動の引数で渡されたパッケージ（画面が1回だけ取りに来る）
+    pub startup_path: Mutex<Option<String>>,
+    pub package: Mutex<Option<Arc<Package>>>,
+    /// 動いている処理の中止の印
+    pub job: Mutex<Option<Arc<AtomicBool>>>,
+    /// ドラッグや「開く」のために書き出す一時フォルダ（このプロセス専用）
+    pub temp_dir: PathBuf,
+    pub next_id: AtomicU64,
+    /// 拡張子ごとのアイコンと種類名
+    pub kinds: Mutex<HashMap<String, FileKindDto>>,
+}
+
+/// ロックを取る。どの値も1文で差し替えるだけなので、途中で壊れることはない。毒化しても使い続ける
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 想定外の失敗（panic）も、固定の文にして画面へ返す
+fn guard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("想定外のエラーが起きました。アプリを開き直してください。".into()))
+}
+
+/// 動いている処理の印。Drop で外す
+struct Job<'a> {
+    state: &'a AppState,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<'a> Job<'a> {
+    fn begin(state: &'a AppState) -> Result<Self, String> {
+        let mut slot = lock(&state.job);
+        if slot.is_some() {
+            return Err("ほかの処理が終わるまでお待ちください".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *slot = Some(cancel.clone());
+        Ok(Self { state, cancel })
+    }
+}
+
+impl Drop for Job<'_> {
+    fn drop(&mut self) {
+        *lock(&self.state.job) = None;
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ProgressDto {
+    read: u64,
+    total: u64,
+    done: u64,
+    planned: u64,
+}
+
+/// 進み具合を 100ms ごとに知らせる
+struct Progress<'a> {
+    app: &'a AppHandle,
+    last: Option<Instant>,
+}
+
+impl<'a> Progress<'a> {
+    fn new(app: &'a AppHandle) -> Self {
+        Self { app, last: None }
+    }
+
+    fn send(&mut self, p: ProgressDto, force: bool) {
+        if !force
+            && self
+                .last
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+        {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let _ = self.app.emit(EVENT_PROGRESS, p);
+    }
+}
+
+/// 画面に出すビルドの情報。scripts/build.mjs が JSON にして、build.rs が埋め込む
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildInfo {
+    version: String,
+    /// ビルドした日時（UNIX 時刻のミリ秒）
+    built_at: u64,
+    /// コミットの短いハッシュ（7桁）
+    commit: String,
+    /// 未コミットの変更を含むか
+    dirty: bool,
+}
+
+fn parse_build_info(json: &str) -> Option<BuildInfo> {
+    serde_json::from_str(json).ok()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Context {
+    version: String,
+    /// 配布用のビルドの情報。無ければ開発中のビルド
+    build: Option<BuildInfo>,
+    settings: Settings,
+    /// 画面に出すお知らせ（設定を退避した、など）
+    notices: Vec<String>,
+    startup_path: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn get_context(state: State<'_, AppState>, app: AppHandle) -> Result<Context, String> {
+    guard(|| {
+        let build = parse_build_info(env!("UPTB_BUILD_INFO"));
+        Ok(Context {
+            version: build
+                .as_ref()
+                .map(|b| b.version.clone())
+                .unwrap_or_else(|| app.package_info().version.to_string()),
+            build,
+            settings: lock(&state.settings).clone(),
+            notices: std::mem::take(&mut *lock(&state.notices)),
+            startup_path: lock(&state.startup_path).take(),
+        })
+    })
+}
+
+#[tauri::command(async)]
+pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    guard(|| {
+        let next = settings.sanitized();
+        *lock(&state.settings) = next.clone();
+        if !state.settings_writable {
+            return Ok(());
+        }
+        settings::save(&state.config_path, &next).map_err(|e| {
+            log::failure("settings.save", "io");
+            format!("設定を保存できませんでした（{}）", describe_io(&e))
+        })
+    })
+}
+
+/// 起動の引数から、開くパッケージを1つ選ぶ（最初のファイル）
+pub fn path_from_args(args: &[String], cwd: &Path) -> Option<String> {
+    args.iter()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| {
+            let p = Path::new(a);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            }
+        })
+        .find(|p| p.is_file())
+        .map(|p| p.display().to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeDto {
+    /// 親の番号。根は -1
+    parent: i64,
+    name: String,
+    dir: bool,
+    size: u64,
+    files: u64,
+    /// GUID（パッケージに項目の無い途中のフォルダは空）
+    guid: String,
+    meta: bool,
+    preview: bool,
+    /// 更新日時（UNIX 時刻の秒。無ければ 0）
+    mtime: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuesDto {
+    unsafe_paths: u64,
+    duplicates: u64,
+    no_pathname: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageDto {
+    id: u64,
+    path: String,
+    name: String,
+    size: u64,
+    /// 番号の順。0 が根（パッケージそのもの）
+    nodes: Vec<NodeDto>,
+    issues: IssuesDto,
+}
+
+fn package_dto(p: &Package, size: u64) -> PackageDto {
+    let nodes = p
+        .tree
+        .nodes
+        .iter()
+        .map(|n| {
+            let asset = n.asset.map(|i| &p.assets[i]);
+            NodeDto {
+                parent: n.parent.map_or(-1, |x| x as i64),
+                name: n.name.clone(),
+                dir: n.kind == Kind::Dir,
+                size: n.size,
+                files: n.files,
+                guid: asset.map(|a| a.guid.clone()).unwrap_or_default(),
+                meta: asset.is_some_and(|a| a.has_meta),
+                preview: asset.is_some_and(|a| a.has_preview),
+                mtime: asset.and_then(|a| a.mtime).unwrap_or(0),
+            }
+        })
+        .collect();
+    let i = &p.tree.issues;
+    PackageDto {
+        id: p.id,
+        path: p.path.display().to_string(),
+        name: p.tree.nodes[tree::ROOT].name.clone(),
+        size,
+        nodes,
+        issues: IssuesDto {
+            unsafe_paths: i.unsafe_paths,
+            duplicates: i.duplicates,
+            no_pathname: i.no_pathname,
+        },
+    }
+}
+
+/// パッケージを開く（1回通して読み、ツリーを作る）
+#[tauri::command(async)]
+pub fn open_package(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    path: String,
+) -> Result<PackageDto, String> {
+    guard(|| {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("パッケージのパスが正しくありません".into());
+        }
+        let job = Job::begin(&state)?;
+        let size = std::fs::metadata(&path)
+            .map_err(|e| format!("パッケージを開けませんでした（{}）", describe_io(&e)))?
+            .len();
+        let mut progress = Progress::new(&app);
+        let assets = reader::scan(&path, &job.cancel, &mut |read, total| {
+            progress.send(
+                ProgressDto {
+                    read,
+                    total,
+                    done: 0,
+                    planned: 0,
+                },
+                false,
+            )
+        })
+        .map_err(|e| {
+            log::failure("open", e.kind());
+            open_message(&e)
+        })?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let tree = tree::build(&name, &assets);
+        let package = Package {
+            id: state.next_id.fetch_add(1, Ordering::Relaxed),
+            path,
+            assets,
+            tree,
+        };
+        let dto = package_dto(&package, size);
+        *lock(&state.package) = Some(Arc::new(package));
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.set_title(&format!("{name} - {}", crate::TITLE));
+        }
+        log::event("open");
+        Ok(dto)
+    })
+}
+
+/// 動いている処理を中止する（無ければ何もしない）
+#[tauri::command]
+pub fn cancel_job(state: State<'_, AppState>) {
+    if let Some(cancel) = lock(&state.job).as_ref() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 画面が見ているパッケージ（番号が違えば、もう閉じたもの）
+fn current(state: &AppState, id: u64) -> Result<Arc<Package>, String> {
+    lock(&state.package)
+        .as_ref()
+        .filter(|p| p.id == id)
+        .cloned()
+        .ok_or_else(|| "パッケージを開き直してください".into())
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OnConflict {
+    /// 既にあるファイルがあれば、展開せずに知らせる
+    Ask,
+    Overwrite,
+    Skip,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractRequest {
+    package_id: u64,
+    /// どのフォルダから見た相対パスで出すか（ツリーの番号）
+    base: usize,
+    /// 選んだ項目（ツリーの番号）
+    ids: Vec<usize>,
+    dest: String,
+    include_meta: bool,
+    on_conflict: OnConflict,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ExtractOutcome {
+    /// 既にあるファイルがある（`on_conflict` が Ask のとき）
+    Conflicts { count: usize, samples: Vec<String> },
+    Done {
+        written: u64,
+        skipped: u64,
+        missing: u64,
+        dest: String,
+    },
+}
+
+#[tauri::command(async)]
+pub fn extract(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    request: ExtractRequest,
+) -> Result<ExtractOutcome, String> {
+    guard(|| {
+        let dest = PathBuf::from(request.dest.trim());
+        if request.dest.trim().is_empty() {
+            return Err("展開先を指定してください".into());
+        }
+        if !dest.is_absolute() || request.dest.chars().any(char::is_control) {
+            return Err("展開先は C:\\ から始まる形のフォルダで指定してください".into());
+        }
+        let package = current(&state, request.package_id)?;
+        let items = extract::plan(&package.tree, request.base, &request.ids);
+        if items.is_empty() {
+            return Err("展開するものを選んでください".into());
+        }
+        if request.on_conflict == OnConflict::Ask {
+            let found = extract::conflicts(&items, &package.assets, &dest, request.include_meta);
+            if !found.is_empty() {
+                return Ok(ExtractOutcome::Conflicts {
+                    count: found.len(),
+                    samples: found
+                        .iter()
+                        .take(5)
+                        .map(|p| p.strip_prefix(&dest).unwrap_or(p).display().to_string())
+                        .collect(),
+                });
+            }
+        }
+        let job = Job::begin(&state)?;
+        std::fs::create_dir_all(&dest)
+            .map_err(|e| format!("展開先のフォルダを作れませんでした（{}）", describe_io(&e)))?;
+        let options = Options {
+            include_meta: request.include_meta,
+            overwrite: request.on_conflict == OnConflict::Overwrite,
+        };
+        let mut progress = Progress::new(&app);
+        let summary = extract::extract(
+            &package.path,
+            &package.assets,
+            &items,
+            &dest,
+            options,
+            &job.cancel,
+            &mut |p| {
+                progress.send(
+                    ProgressDto {
+                        read: p.read,
+                        total: p.total,
+                        done: p.done,
+                        planned: p.planned,
+                    },
+                    false,
+                )
+            },
+        )
+        .map_err(|e| {
+            log::failure("extract", e.kind());
+            extract_message(&e)
+        })?;
+        log::event("extract");
+        Ok(ExtractOutcome::Done {
+            written: summary.written,
+            skipped: summary.skipped,
+            missing: summary.missing,
+            dest: dest.display().to_string(),
+        })
+    })
+}
+
+/// 一時フォルダの下に、使っていない番号のフォルダを作る
+fn fresh_temp(state: &AppState, kind: &str) -> Result<PathBuf, String> {
+    let n = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let dir = state.temp_dir.join(kind).join(n.to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("一時フォルダを作れませんでした（{}）", describe_io(&e)))?;
+    Ok(dir)
+}
+
+/// 一時フォルダへ書き出すもの
+struct Pick<'a> {
+    base: usize,
+    ids: &'a [usize],
+    include_meta: bool,
+    /// 一時フォルダの種類（drag・open）。ログの名前にも使う
+    kind: &'static str,
+}
+
+/// 選んだ項目を一時フォルダに書き出し、その一番上の項目のパスを返す
+fn extract_to_temp(
+    state: &AppState,
+    app: &AppHandle,
+    job: &Job,
+    package: &Package,
+    pick: Pick,
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let Pick {
+        base,
+        ids,
+        include_meta,
+        kind,
+    } = pick;
+    let items = extract::plan(&package.tree, base, ids);
+    if items.is_empty() {
+        return Err("展開するものを選んでください".into());
+    }
+    let dir = fresh_temp(state, kind)?;
+    let options = Options {
+        include_meta,
+        overwrite: true,
+    };
+    let mut progress = Progress::new(app);
+    extract::extract(
+        &package.path,
+        &package.assets,
+        &items,
+        &dir,
+        options,
+        &job.cancel,
+        &mut |p| {
+            progress.send(
+                ProgressDto {
+                    read: p.read,
+                    total: p.total,
+                    done: p.done,
+                    planned: p.planned,
+                },
+                false,
+            )
+        },
+    )
+    .map_err(|e| {
+        log::failure(kind, e.kind());
+        extract_message(&e)
+    })?;
+    // 一番上の項目（選んだものそのもの）。.meta を出したなら、それも並べる
+    let mut tops = Vec::new();
+    for item in items.iter().filter(|i| i.rel.len() == 1) {
+        tops.push(item.path_in(&dir));
+        let meta = item.meta_path_in(&dir);
+        if include_meta && meta.exists() {
+            tops.push(meta);
+        }
+    }
+    Ok((dir, tops))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragRequest {
+    package_id: u64,
+    base: usize,
+    ids: Vec<usize>,
+    include_meta: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragOutcome {
+    /// どこかへ落とされた
+    dropped: bool,
+    /// 書き出している間にボタンが離されたので、ドラッグを始めなかった
+    released: bool,
+}
+
+/// 選んだ項目を一時フォルダに書き出してから、エクスプローラーへのドラッグを始める
+#[tauri::command(async)]
+pub fn start_drag(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    request: DragRequest,
+) -> Result<DragOutcome, String> {
+    guard(|| {
+        let package = current(&state, request.package_id)?;
+        let (dir, tops) = {
+            let job = Job::begin(&state)?;
+            extract_to_temp(
+                &state,
+                &app,
+                &job,
+                &package,
+                Pick {
+                    base: request.base,
+                    ids: &request.ids,
+                    include_meta: request.include_meta,
+                    kind: "drag",
+                },
+            )?
+        };
+        // 書き出している間にボタンを離していたら、始めない（離した場所へ勝手に落とさないため）
+        if !win::primary_button_down() {
+            return Ok(DragOutcome {
+                dropped: false,
+                released: true,
+            });
+        }
+        let window = app
+            .get_webview_window("main")
+            .ok_or("ウィンドウが見つかりません")?;
+        let hwnd = window.hwnd().map_err(|_| "ウィンドウが見つかりません")?.0 as isize;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let refs: Vec<&Path> = tops.iter().map(PathBuf::as_path).collect();
+            let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut _);
+            let _ = tx.send(win::drag_out(hwnd, &dir, &refs).map_err(|e| e.code().0));
+        })
+        .map_err(|_| "ドラッグを始められませんでした")?;
+        match rx.recv() {
+            Ok(Ok(dropped)) => {
+                log::event(if dropped {
+                    "drag.dropped"
+                } else {
+                    "drag.cancelled"
+                });
+                Ok(DragOutcome {
+                    dropped,
+                    released: false,
+                })
+            }
+            Ok(Err(code)) => {
+                log::failure("drag", &format!("{code:#010x}"));
+                Err("ドラッグを始められませんでした".into())
+            }
+            Err(_) => Err("ドラッグを始められませんでした".into()),
+        }
+    })
+}
+
+/// ファイルを一時フォルダに書き出し、関連付けで開く
+#[tauri::command(async)]
+pub fn open_item(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    package_id: u64,
+    id: usize,
+) -> Result<(), String> {
+    guard(|| {
+        let package = current(&state, package_id)?;
+        let node = package.tree.nodes.get(id).ok_or("項目が見つかりません")?;
+        if node.kind != Kind::File {
+            return Err("開けるのはファイルだけです".into());
+        }
+        let parent = node.parent.unwrap_or(tree::ROOT);
+        let (_, tops) = {
+            let job = Job::begin(&state)?;
+            let pick = Pick {
+                base: parent,
+                ids: &[id],
+                include_meta: false,
+                kind: "open",
+            };
+            extract_to_temp(&state, &app, &job, &package, pick)?
+        };
+        let file = tops.first().ok_or("開けませんでした")?;
+        if win::shell_open(file) {
+            Ok(())
+        } else {
+            Err("このファイルを開くアプリが見つかりませんでした".into())
+        }
+    })
+}
+
+/// 展開先のフォルダをエクスプローラーで開く
+#[tauri::command(async)]
+pub fn reveal(path: String) -> Result<(), String> {
+    guard(|| {
+        let p = PathBuf::from(&path);
+        if !p.is_absolute() || !p.is_dir() {
+            return Err("フォルダが見つかりません".into());
+        }
+        if win::shell_open(&p) {
+            Ok(())
+        } else {
+            Err("フォルダを開けませんでした".into())
+        }
+    })
+}
+
+/// プレビュー（PNG の data URL）。無ければ None
+#[tauri::command(async)]
+pub fn preview(
+    state: State<'_, AppState>,
+    package_id: u64,
+    id: usize,
+) -> Result<Option<String>, String> {
+    guard(|| {
+        let package = current(&state, package_id)?;
+        let bytes = package
+            .tree
+            .nodes
+            .get(id)
+            .and_then(|n| n.asset)
+            .and_then(|a| package.assets[a].preview.as_ref());
+        Ok(bytes.map(|b| {
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(b)
+            )
+        }))
+    })
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FileKindDto {
+    /// `.png` の形（小文字）。フォルダは空
+    ext: String,
+    /// アイコン（PNG の data URL）。取れなければ None
+    icon: Option<String>,
+    type_name: String,
+}
+
+/// 拡張子ごとのアイコンと種類名。`exts` の空文字はフォルダ
+#[tauri::command(async)]
+pub fn file_kinds(
+    state: State<'_, AppState>,
+    exts: Vec<String>,
+) -> Result<Vec<FileKindDto>, String> {
+    guard(|| {
+        let mut out = Vec::new();
+        for ext in exts.into_iter().take(1000) {
+            let ext = ext.to_lowercase();
+            // 拡張子は `.` ＋ 記号を含まない短い文字列だけ受ける
+            let valid = ext.is_empty()
+                || (ext.starts_with('.')
+                    && ext.len() <= 32
+                    && ext[1..]
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '-'));
+            if !valid {
+                continue;
+            }
+            if let Some(k) = lock(&state.kinds).get(&ext) {
+                out.push(k.clone());
+                continue;
+            }
+            let kind = win::file_kind((!ext.is_empty()).then_some(ext.as_str()));
+            let dto = FileKindDto {
+                ext: ext.clone(),
+                icon: kind.png.map(|b| {
+                    format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(b)
+                    )
+                }),
+                type_name: kind.type_name,
+            };
+            lock(&state.kinds).insert(ext, dto.clone());
+            out.push(dto);
+        }
+        Ok(out)
+    })
+}
+
+#[tauri::command(async)]
+pub fn pick_package(app: AppHandle) -> Result<Option<String>, String> {
+    guard(|| {
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_title("unitypackage を開く")
+            .add_filter("unitypackage", &["unitypackage"])
+            .add_filter("すべてのファイル", &["*"]);
+        if let Some(w) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&w);
+        }
+        Ok(dialog
+            .blocking_pick_file()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.display().to_string()))
+    })
+}
+
+#[tauri::command(async)]
+pub fn pick_dest(app: AppHandle, current: String) -> Result<Option<String>, String> {
+    guard(|| {
+        let mut dialog = app.dialog().file().set_title("展開先のフォルダを選ぶ");
+        let cur = PathBuf::from(current.trim());
+        if cur.is_absolute() && cur.is_dir() {
+            dialog = dialog.set_directory(cur);
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&w);
+        }
+        Ok(dialog
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.display().to_string()))
+    })
+}
+
+/// アプリを終える（ESC・メニューの「終了」）
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ビルドの情報を読む() {
+        let info = parse_build_info(
+            r#"{"version":"0.1.0","builtAt":1765700000000,"commit":"abc1234","dirty":true}"#,
+        )
+        .unwrap();
+        assert_eq!(info.commit, "abc1234");
+        assert!(info.dirty);
+        assert_eq!(parse_build_info(""), None);
+    }
+
+    #[test]
+    fn 引数からパッケージを選ぶ() {
+        let dir = std::env::temp_dir().join(format!("uptb-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.unitypackage");
+        std::fs::write(&file, b"x").unwrap();
+        let args = vec!["app.exe".into(), "--flag".into(), "a.unitypackage".into()];
+        assert_eq!(
+            path_from_args(&args, &dir),
+            Some(file.display().to_string())
+        );
+        let args = vec!["app.exe".into(), "missing.unitypackage".into()];
+        assert_eq!(path_from_args(&args, &dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "画面に許すこと。ダイアログなどは Rust のコマンドから呼ぶので、画面にはイベントの購読だけを渡す（ファイルのドロップもイベントで届く）",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

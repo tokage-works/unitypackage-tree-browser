@@ -1,0 +1,77 @@
+[workspace]
+members = [".", "core"]
+# 素の cargo test は Tauri 抜きの core だけを回す（npm run test:rust は --workspace で全部）
+default-members = ["core"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[package]
+name = "unitypackage-tree-browser"
+version = "0.1.0"
+description = "unitypackage の中身をエクスプローラー風に表示して取り出す"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# Windows では lib と bin の名前が同じだと出力名がぶつかるため、別の名前にする
+name = "uptb_lib"
+crate-type = ["rlib"]
+
+[features]
+default = ["custom-protocol"]
+# 画面を exe に埋め込んで読む。tauri CLI を使わず素の cargo でビルドするため、常に有効にする
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+uptb-core = { path = "core" }
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# アイコンの画素を PNG にして画面へ渡す
+png = "0.18"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+# WebView2 の設定に触るため。wry と同じ版にする（違うと with_webview で受け取る型が合わない）
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_SystemInformation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+# panic は unwind のまま（コマンドの想定外の失敗を catch_unwind で受けて、エラーとして返す）
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+# 展開（gzip の伸長）が開発版でも遅すぎないように、依存だけ最適化する
+opt-level = 3

@@ -1,0 +1,18 @@
+//! unitypackage を読み、フォルダのツリーに組み直し、選んだものを展開する。Tauri に依存しない。
+//!
+//! unitypackage は gzip で固めた tar で、アセットごとに `<GUID>/` の下へ次を持つ。
+//! - `pathname`：Unity のプロジェクトの中のパス（例 `Assets/Foo/Bar.png`）
+//! - `asset`：ファイルの中身（フォルダには無い）
+//! - `asset.meta`：Unity の .meta
+//! - `preview.png`：Unity が作ったプレビュー（無いこともある）
+//!
+//! gzip は途中から読めないので、開くとき（[`reader::scan`]）は1回通して索引だけを作る。
+//! 展開（[`extract::extract`]）のたびに、頭から読み直して要るものだけを書き出す。
+
+pub mod error;
+pub mod extract;
+pub mod reader;
+pub mod sanitize;
+pub mod tree;
+
+pub use error::Error;

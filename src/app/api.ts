@@ -1,0 +1,67 @@
+// Rust 側との通信。@tauri-apps/api を使うのはこのファイルだけ。
+// コマンドの名前・イベントの名前は src-tauri/src/commands.rs と揃える
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type {
+  Context,
+  DragOutcome,
+  DragRequest,
+  ExtractOutcome,
+  ExtractRequest,
+  FileKind,
+  PackageDto,
+  Progress,
+  Settings,
+} from "./types";
+
+/** Rust から返る失敗は文字列。画面では Error に包み直して扱う */
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    throw new Error(typeof e === "string" ? e : "想定外のエラーが起きました");
+  }
+}
+
+export const api = {
+  getContext: () => call<Context>("get_context"),
+  saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
+  openPackage: (path: string) => call<PackageDto>("open_package", { path }),
+  cancelJob: () => call<void>("cancel_job"),
+  extract: (request: ExtractRequest) => call<ExtractOutcome>("extract", { request }),
+  startDrag: (request: DragRequest) => call<DragOutcome>("start_drag", { request }),
+  openItem: (packageId: number, id: number) => call<void>("open_item", { packageId, id }),
+  reveal: (path: string) => call<void>("reveal", { path }),
+  preview: (packageId: number, id: number) => call<string | null>("preview", { packageId, id }),
+  fileKinds: (exts: string[]) => call<FileKind[]>("file_kinds", { exts }),
+  pickPackage: () => call<string | null>("pick_package"),
+  pickDest: (current: string) => call<string | null>("pick_dest", { current }),
+  quit: () => call<void>("quit"),
+};
+
+export interface HostHandlers {
+  onProgress: (p: Progress) => void;
+  onOpenPath: (path: string) => void;
+  onDragEnter: () => void;
+  onDragLeave: () => void;
+  onDrop: (paths: string[]) => void;
+}
+
+/** ホストからの知らせを購読する。戻り値で購読をやめる */
+export async function subscribe(h: HostHandlers): Promise<UnlistenFn> {
+  const offs = await Promise.all([
+    listen<Progress>("job-progress", (e) => h.onProgress(e.payload)),
+    listen<string>("open-path", (e) => h.onOpenPath(e.payload)),
+    getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "enter") h.onDragEnter();
+      else if (p.type === "leave") h.onDragLeave();
+      else if (p.type === "drop") h.onDrop(p.paths);
+    }),
+  ]);
+  return () => {
+    for (const off of offs) off();
+  };
+}

@@ -1,0 +1,63 @@
+# UnityPackage Tree Browser
+
+unitypackage の中身をエクスプローラー風に表示して取り出す、Windows 用のツール。
+
+展開しないまま、左のフォルダーのツリーと右の一覧で中を見られます。選んだものを展開先のフォルダーへ展開するか、エクスプローラーへドラッグして取り出します。
+
+## 必要なもの
+
+- Windows 11（WebView2 ランタイムを使います）
+
+ソースからビルドするときは、さらに次が要ります。
+
+- Node.js（npm）
+- Rust（版は `rust-toolchain.toml`）と Microsoft C++ Build Tools
+
+## ビルドと起動
+
+```powershell
+npm install
+npm run app      # 開発版をビルドして起動する
+npm run build    # 配布用の exe を作る
+```
+
+ビルドの出力先は `%LOCALAPPDATA%\unitypackage-tree-browser\target\` です（Dropbox の中に置かないため）。配布用の exe は `target\release\unitypackage-tree-browser.exe` にでき、同じものを `out\unitypackage-tree-browser.exe` にも写します。
+
+## 使い方
+
+1. unitypackage をウィンドウにドロップします。「ファイル」→「開く」（Ctrl+O）や、exe にファイルを渡して起動しても開けます。
+2. 左のツリーか一覧のダブルクリックでフォルダーを移ります。Backspace か「上へ」で1つ上に戻ります。
+3. 取り出し方は2つあります。
+   - 一覧の項目をエクスプローラーへドラッグする。選んだ項目と、その中身が落とした場所にできます。
+   - 「展開先」にフォルダーを入れ、「選んだものを展開」か「すべて展開」を押す。「選んだものを展開」は今のフォルダーから下の形で、「すべて展開」は `Assets/` から下の形で書き出します。
+
+そのほかの操作：
+
+- ファイルをダブルクリックすると、一時フォルダーに書き出して、関連付けられたアプリで開きます。
+- 右上の検索欄は、今のフォルダーの下にあるものを名前で探します。
+- 選んだ1つに Unity のプレビュー（preview.png）があれば、右に出ます。
+- 展開先に同じ名前のファイルがあるときは、上書きするか、飛ばすかを聞きます。
+- `..` などで展開先の外を指すパスを持つ項目は、表示も展開もしません。
+- gzip で固めたものに加えて、bzip2 で固めた unitypackage も開けます。
+- Esc はメニュー・ダイアログを閉じる、処理を中止する、検索を消す、の順に働き、どれにも当たらなければアプリを終了します。
+
+## 設定
+
+設定は `%APPDATA%\io.github.tokage-works.unitypackage-tree-browser\settings.json` に保存されます。画面で変えるもので、手で書き換える必要はありません。
+
+| 項目 | 内容 | 既定 |
+|---|---|---|
+| `dest` | 展開先のフォルダー | 空 |
+| `includeMeta` | `.meta` も書き出すか（ツールバーの「.meta も出す」） | `false` |
+
+ログは `%LOCALAPPDATA%\io.github.tokage-works.unitypackage-tree-browser\logs\app.log` に書きます。ドラッグや「開く」のための一時ファイルは `%TEMP%\unitypackage-tree-browser\` に置き、次に起動したときに消します。
+
+## 開発
+
+```powershell
+npm test            # 画面の状態機械のテスト
+npm run test:rust   # unitypackage の読み込み・展開のテスト
+npm run clippy
+npm run check       # 合成のパッケージで、アプリを別のデスクトップに起動して操作を確かめる
+npm run probe -- <unitypackage> [展開先]   # 読み込みと展開の時間を測る
+```

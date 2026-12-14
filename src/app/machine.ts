@@ -1,0 +1,650 @@
+// Root の状態機械。画面のすべての状態の移り変わりをここだけで決める（唯一の仲介役）。
+//
+// - View とホスト（Rust・ファイルのドロップ）からの出来事を `Event` として受け、
+//   `transition(state, event)` が次の状態と、Presenter に頼む副作用（`Effect`）を返す
+// - 時間のかかる処理（開く・展開・ドラッグ前の書き出し・ファイルを開く）は同時に1つだけ。
+//   その間に来た操作は捨てる。開いている最中に別のパッケージが来たら、今のものを中止して切り替える
+// - 純粋な関数なので、vitest でそのまま試せる
+
+import { listIds, type Sort, type SortKey } from "./listing";
+import { ancestry, kindKeys, type Pkg, ROOT, toPkg } from "./pkg";
+import type {
+  BuildInfo,
+  Context,
+  DragOutcome,
+  DragRequest,
+  ExtractOutcome,
+  ExtractRequest,
+  FileKind,
+  PackageDto,
+  Progress,
+  Settings,
+} from "./types";
+
+export type Phase =
+  /** 起動の情報を待っている */
+  | "starting"
+  /** パッケージを開いていない */
+  | "empty"
+  | "opening"
+  | "ready"
+  | "extracting"
+  /** ドラッグのために書き出している、またはドラッグ中 */
+  | "dragging"
+  /** ファイルを書き出して、関連付けで開いている */
+  | "launching";
+
+export type Menu = "file" | "extract" | "help";
+
+export type Modal =
+  | { type: "none" }
+  | { type: "about" }
+  | { type: "conflict"; request: ExtractRequest; count: number; samples: string[] }
+  | { type: "pickingPackage" }
+  | { type: "pickingDest" };
+
+export interface Notice {
+  id: number;
+  kind: "info" | "error";
+  text: string;
+  /** 「フォルダを開く」で開く場所 */
+  reveal: string | null;
+}
+
+export interface State {
+  phase: Phase;
+  modal: Modal;
+  menu: Menu | null;
+  pkg: Pkg | null;
+  /** 右の一覧に出しているフォルダ */
+  folder: number;
+  /** 左のツリーで開いているフォルダ */
+  expanded: number[];
+  selection: number[];
+  /** Shift で範囲を選ぶときの起点 */
+  anchor: number | null;
+  /** キー操作の位置 */
+  focus: number | null;
+  sort: Sort;
+  /** 名前で探す文字列（空なら今のフォルダの中身） */
+  filter: string;
+  settings: Settings;
+  /** 展開先の入力欄の中身（確定すると settings.dest に入る） */
+  destDraft: string;
+  progress: Progress | null;
+  cancelling: boolean;
+  /** 開いている最中に来た、次に開くパッケージ */
+  pendingOpen: string | null;
+  notices: Notice[];
+  nextNoticeId: number;
+  kinds: Record<string, FileKind>;
+  /** 選んだ1つの項目のプレビュー */
+  preview: { id: number; url: string | null } | null;
+  /** ファイルがウィンドウの上にドラッグされている */
+  dragOver: boolean;
+  treeWidth: number;
+  version: string;
+  build: BuildInfo | null;
+  /** 今の展開の依頼（上書きの確認でそのまま出し直すため） */
+  extracting: ExtractRequest | null;
+}
+
+export type ListKey = "up" | "down" | "home" | "end" | "pageUp" | "pageDown" | "enter" | "back" | "selectAll";
+
+export type ConflictChoice = "overwrite" | "skip" | "cancel";
+
+export type Event =
+  // ホストから
+  | { type: "contextLoaded"; context: Context }
+  | { type: "contextFailed"; message: string }
+  | { type: "dragEntered" }
+  | { type: "dragLeft" }
+  | { type: "pathsDropped"; paths: string[] }
+  | { type: "openPathRequested"; path: string }
+  | { type: "progress"; progress: Progress }
+  | { type: "packageOpened"; pkg: PackageDto }
+  | { type: "openFailed"; message: string }
+  | { type: "extractFinished"; outcome: ExtractOutcome }
+  | { type: "extractFailed"; message: string }
+  | { type: "dragFinished"; outcome: DragOutcome }
+  | { type: "dragFailed"; message: string }
+  | { type: "itemOpened" }
+  | { type: "itemOpenFailed"; message: string }
+  | { type: "kindsLoaded"; kinds: FileKind[] }
+  | { type: "previewLoaded"; id: number; url: string | null }
+  | { type: "packagePicked"; path: string | null }
+  | { type: "destPicked"; path: string | null }
+  | { type: "commandFailed"; message: string }
+  // 画面の操作から
+  | { type: "menuClicked"; menu: Menu }
+  | { type: "menuClosed" }
+  | { type: "escapePressed" }
+  | { type: "quitClicked" }
+  | { type: "openClicked" }
+  | { type: "aboutClicked" }
+  | { type: "modalClosed" }
+  | { type: "extractSelectedClicked" }
+  | { type: "extractAllClicked" }
+  | { type: "cancelClicked" }
+  | { type: "upClicked" }
+  | { type: "treeNodeClicked"; id: number }
+  | { type: "treeToggleClicked"; id: number }
+  | { type: "treeResized"; width: number }
+  | { type: "rowClicked"; id: number; ctrl: boolean; shift: boolean }
+  | { type: "rowDoubleClicked"; id: number }
+  | { type: "rowDragStarted"; id: number }
+  | { type: "listBackgroundClicked" }
+  | { type: "listKey"; key: ListKey; shift: boolean; page: number }
+  | { type: "sortClicked"; key: SortKey }
+  | { type: "filterChanged"; text: string }
+  | { type: "destChanged"; text: string }
+  | { type: "destCommitted" }
+  | { type: "pickDestClicked" }
+  | { type: "revealDestClicked" }
+  | { type: "includeMetaToggled" }
+  | { type: "conflictChosen"; choice: ConflictChoice }
+  | { type: "noticeDismissed"; id: number }
+  | { type: "noticeRevealClicked"; id: number };
+
+export type Effect =
+  | { type: "open"; path: string }
+  | { type: "cancel" }
+  | { type: "extract"; request: ExtractRequest }
+  | { type: "drag"; request: DragRequest }
+  | { type: "openItem"; packageId: number; id: number }
+  | { type: "reveal"; path: string }
+  | { type: "loadKinds"; keys: string[] }
+  | { type: "loadPreview"; packageId: number; id: number }
+  | { type: "pickPackage" }
+  | { type: "pickDest"; current: string }
+  | { type: "saveSettings"; settings: Settings }
+  | { type: "quit" };
+
+export interface Result {
+  state: State;
+  effects: Effect[];
+}
+
+export const initialState: State = {
+  phase: "starting",
+  modal: { type: "none" },
+  menu: null,
+  pkg: null,
+  folder: ROOT,
+  expanded: [],
+  selection: [],
+  anchor: null,
+  focus: null,
+  sort: { key: "name", desc: false },
+  filter: "",
+  settings: { dest: "", includeMeta: false },
+  destDraft: "",
+  progress: null,
+  cancelling: false,
+  pendingOpen: null,
+  notices: [],
+  nextNoticeId: 1,
+  kinds: {},
+  preview: null,
+  dragOver: false,
+  treeWidth: 240,
+  version: "",
+  build: null,
+  extracting: null,
+};
+
+const BUSY: Phase[] = ["opening", "extracting", "dragging", "launching"];
+
+export function isBusy(state: State): boolean {
+  return BUSY.includes(state.phase);
+}
+
+const same = (state: State): Result => ({ state, effects: [] });
+
+function withNotice(state: State, kind: Notice["kind"], text: string, reveal: string | null = null): State {
+  // 同じお知らせを重ねない。知らせ（info）は最新の1つだけ。古いものから消して 3 件まで
+  const notices = [
+    ...state.notices.filter((n) => n.text !== text && (kind === "error" || n.kind === "error")),
+    { id: state.nextNoticeId, kind, text, reveal },
+  ].slice(-3);
+  return { ...state, notices, nextNoticeId: state.nextNoticeId + 1 };
+}
+
+/** 処理が終わったときの戻り先 */
+function idle(state: State): State {
+  return {
+    ...state,
+    phase: state.pkg ? "ready" : "empty",
+    progress: null,
+    cancelling: false,
+  };
+}
+
+/** パッケージを開く。開いている最中なら、今のものを中止して後で開く */
+function requestOpen(state: State, path: string): Result {
+  const closed: State = { ...state, menu: null, dragOver: false };
+  switch (state.phase) {
+    case "starting":
+      return same({ ...closed, pendingOpen: path });
+    case "empty":
+    case "ready":
+      return {
+        state: {
+          ...closed,
+          modal: { type: "none" },
+          phase: "opening",
+          progress: null,
+          cancelling: false,
+          pendingOpen: null,
+        },
+        effects: [{ type: "open", path }],
+      };
+    case "opening":
+      return {
+        state: { ...closed, pendingOpen: path, cancelling: true },
+        effects: state.cancelling ? [] : [{ type: "cancel" }],
+      };
+    default:
+      return same(withNotice(closed, "info", "処理が終わってから開いてください"));
+  }
+}
+
+/** 中身が1つのフォルダだけなら、その中まで降りる（`Assets/作者名/...` を開いてすぐ見せるため） */
+function initialFolder(pkg: Pkg): number {
+  let cur = ROOT;
+  for (;;) {
+    const kids = pkg.children[cur];
+    if (kids.length !== 1 || !pkg.nodes[kids[0]].dir) return cur;
+    cur = kids[0];
+  }
+}
+
+/** フォルダを移る。選択とプレビューを外し、ツリーでそこまで開く */
+function navigate(state: State, id: number): State {
+  const pkg = state.pkg;
+  if (!pkg || id < 0 || id >= pkg.nodes.length || !pkg.nodes[id].dir) return state;
+  const path = ancestry(pkg, id).slice(0, -1);
+  const expanded = [...new Set([...state.expanded, ...path])];
+  return {
+    ...state,
+    folder: id,
+    expanded,
+    selection: [],
+    anchor: null,
+    focus: null,
+    filter: "",
+    preview: null,
+  };
+}
+
+/** 選択を変え、1つだけを選んでいてプレビューがあれば取りに行く */
+function select(state: State, selection: number[], anchor: number | null, focus: number | null): Result {
+  const next: State = { ...state, selection, anchor, focus };
+  const pkg = state.pkg;
+  const one = selection.length === 1 ? selection[0] : null;
+  const target = pkg && one !== null && pkg.nodes[one]?.preview ? one : null;
+  if (target === (state.preview?.id ?? null)) return same(next);
+  if (target === null || !pkg) return same({ ...next, preview: null });
+  return {
+    state: { ...next, preview: { id: target, url: null } },
+    effects: [{ type: "loadPreview", packageId: pkg.id, id: target }],
+  };
+}
+
+function range(ids: number[], from: number, to: number): number[] {
+  const a = ids.indexOf(from);
+  const b = ids.indexOf(to);
+  if (a < 0 || b < 0) return [to];
+  return ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+}
+
+function startExtract(state: State, base: number, ids: number[]): Result {
+  const pkg = state.pkg;
+  if (state.phase !== "ready" || !pkg) return same(state);
+  if (ids.length === 0) return same(withNotice(state, "info", "展開するものを選んでください"));
+  const dest = state.destDraft.trim();
+  if (dest === "") {
+    return {
+      state: { ...withNotice(state, "info", "展開先のフォルダを選んでください"), modal: { type: "pickingDest" } },
+      effects: [{ type: "pickDest", current: "" }],
+    };
+  }
+  const settings = { ...state.settings, dest };
+  const request: ExtractRequest = {
+    packageId: pkg.id,
+    base,
+    ids,
+    dest,
+    includeMeta: settings.includeMeta,
+    onConflict: "ask",
+  };
+  const effects: Effect[] = [{ type: "extract", request }];
+  if (settings.dest !== state.settings.dest) effects.push({ type: "saveSettings", settings });
+  return {
+    state: {
+      ...state,
+      menu: null,
+      settings,
+      destDraft: dest,
+      phase: "extracting",
+      progress: null,
+      cancelling: false,
+      extracting: request,
+    },
+    effects,
+  };
+}
+
+function openItem(state: State, id: number): Result {
+  const pkg = state.pkg;
+  if (state.phase !== "ready" || !pkg) return same(state);
+  const node = pkg.nodes[id];
+  if (!node) return same(state);
+  if (node.dir) return same(navigate(state, id));
+  return {
+    state: { ...state, phase: "launching", progress: null, cancelling: false },
+    effects: [{ type: "openItem", packageId: pkg.id, id }],
+  };
+}
+
+function onListKey(state: State, key: ListKey, shift: boolean, page: number): Result {
+  if (!state.pkg) return same(state);
+  if (key === "back") return transition(state, { type: "upClicked" });
+  const ids = listIds(state);
+  if (key === "selectAll") return select(state, ids, state.anchor, state.focus);
+  if (key === "enter") return state.focus === null ? same(state) : openItem(state, state.focus);
+  if (ids.length === 0) return same(state);
+  const at = state.focus === null ? -1 : ids.indexOf(state.focus);
+  const step = Math.max(1, page);
+  const to = {
+    up: Math.max(0, at - 1),
+    down: Math.min(ids.length - 1, at + 1),
+    home: 0,
+    end: ids.length - 1,
+    pageUp: Math.max(0, at - step),
+    pageDown: Math.min(ids.length - 1, at < 0 ? step - 1 : at + step),
+  }[key];
+  const target = ids[to];
+  if (shift && state.anchor !== null) return select(state, range(ids, state.anchor, target), state.anchor, target);
+  return select(state, [target], target, target);
+}
+
+export function transition(state: State, event: Event): Result {
+  switch (event.type) {
+    case "contextLoaded": {
+      const { context } = event;
+      let next: State = {
+        ...state,
+        phase: "empty",
+        settings: context.settings,
+        destDraft: context.settings.dest,
+        version: context.version,
+        build: context.build,
+      };
+      for (const n of context.notices) next = withNotice(next, "error", n);
+      const path = state.pendingOpen ?? context.startupPath;
+      return path ? requestOpen({ ...next, pendingOpen: null }, path) : same(next);
+    }
+    case "contextFailed":
+      return same(withNotice({ ...state, phase: "empty" }, "error", event.message));
+
+    case "dragEntered":
+      return same(state.phase === "dragging" ? state : { ...state, dragOver: true });
+    case "dragLeft":
+      return same({ ...state, dragOver: false });
+    case "pathsDropped": {
+      // 自分のドラッグを自分の上に落としたものは無視する
+      if (state.phase === "dragging") return same({ ...state, dragOver: false });
+      const path = event.paths.find((p) => p.toLowerCase().endsWith(".unitypackage")) ?? event.paths[0];
+      return path ? requestOpen(state, path) : same({ ...state, dragOver: false });
+    }
+    case "openPathRequested":
+      return requestOpen(state, event.path);
+
+    case "progress":
+      return same(isBusy(state) ? { ...state, progress: event.progress } : state);
+
+    case "packageOpened": {
+      if (state.pendingOpen) {
+        // 中止が間に合わずに開けたが、次に開くものがある
+        return requestOpen({ ...idle(state), pendingOpen: null }, state.pendingOpen);
+      }
+      const pkg = toPkg(event.pkg);
+      let next: State = {
+        ...idle({ ...state, pkg }),
+        folder: ROOT,
+        expanded: [ROOT],
+        selection: [],
+        anchor: null,
+        focus: null,
+        filter: "",
+        preview: null,
+        notices: state.notices.filter((n) => n.kind !== "error"),
+      };
+      next = navigate(next, initialFolder(pkg));
+      const skipped = pkg.issues.unsafePaths + pkg.issues.duplicates;
+      if (skipped > 0) {
+        next = withNotice(
+          next,
+          "info",
+          `${skipped} 個の項目は、展開先の外を指すパスか、同じパスが重なっていたため表示していません`,
+        );
+      }
+      const keys = kindKeys(pkg).filter((k) => !(k in state.kinds));
+      return { state: next, effects: keys.length ? [{ type: "loadKinds", keys }] : [] };
+    }
+    case "openFailed": {
+      const pending = state.pendingOpen;
+      const next = idle({ ...state, pendingOpen: null });
+      if (pending) return requestOpen(next, pending);
+      return same(state.cancelling ? next : withNotice(next, "error", event.message));
+    }
+
+    case "extractFinished": {
+      if (state.phase !== "extracting") return same(state);
+      const o = event.outcome;
+      if (o.kind === "conflicts") {
+        if (!state.extracting) return same(idle(state));
+        return same({
+          ...idle(state),
+          extracting: null,
+          modal: { type: "conflict", request: state.extracting, count: o.count, samples: o.samples },
+        });
+      }
+      const parts = [`${o.written} 個のファイルを展開しました`];
+      if (o.skipped > 0) parts.push(`既にあった ${o.skipped} 個は飛ばしました`);
+      if (o.missing > 0) parts.push(`${o.missing} 個はパッケージの中に見つかりませんでした`);
+      return same(withNotice(idle({ ...state, extracting: null }), "info", parts.join("。"), o.dest));
+    }
+    case "extractFailed": {
+      const next = idle({ ...state, extracting: null });
+      return same(
+        state.cancelling
+          ? withNotice(next, "info", "展開を中止しました")
+          : withNotice(next, "error", event.message),
+      );
+    }
+
+    case "dragFinished": {
+      const next = idle(state);
+      if (event.outcome.released) {
+        return same(withNotice(next, "info", "書き出している間にボタンが離されたため、ドラッグを取りやめました"));
+      }
+      return same(next);
+    }
+    case "dragFailed":
+      return same(state.cancelling ? idle(state) : withNotice(idle(state), "error", event.message));
+
+    case "itemOpened":
+      return same(idle(state));
+    case "itemOpenFailed":
+      return same(state.cancelling ? idle(state) : withNotice(idle(state), "error", event.message));
+
+    case "kindsLoaded": {
+      const kinds = { ...state.kinds };
+      for (const k of event.kinds) kinds[k.ext] = k;
+      return same({ ...state, kinds });
+    }
+    case "previewLoaded":
+      if (state.preview?.id !== event.id) return same(state);
+      return same({ ...state, preview: { id: event.id, url: event.url } });
+
+    case "packagePicked":
+      if (state.modal.type !== "pickingPackage") return same(state);
+      return event.path
+        ? requestOpen({ ...state, modal: { type: "none" } }, event.path)
+        : same({ ...state, modal: { type: "none" } });
+    case "destPicked": {
+      if (state.modal.type !== "pickingDest") return same(state);
+      const next: State = { ...state, modal: { type: "none" } };
+      if (!event.path) return same(next);
+      const settings = { ...state.settings, dest: event.path };
+      return { state: { ...next, settings, destDraft: event.path }, effects: [{ type: "saveSettings", settings }] };
+    }
+    case "commandFailed":
+      return same(withNotice(state, "error", event.message));
+
+    case "menuClicked":
+      return same({ ...state, menu: state.menu === event.menu ? null : event.menu });
+    case "menuClosed":
+      return same({ ...state, menu: null });
+    case "escapePressed":
+      if (state.menu) return same({ ...state, menu: null });
+      if (state.modal.type === "about") return same({ ...state, modal: { type: "none" } });
+      if (state.modal.type === "conflict") return transition(state, { type: "conflictChosen", choice: "cancel" });
+      if (isBusy(state)) return transition(state, { type: "cancelClicked" });
+      if (state.filter) return same({ ...state, filter: "" });
+      // 閉じるもの・止めるものが何も無ければ終了する（ファイルの選択ダイアログの間は来ない）
+      return transition(state, { type: "quitClicked" });
+    case "quitClicked":
+      if (isBusy(state) || state.modal.type !== "none" || state.phase === "starting") return same({ ...state, menu: null });
+      return { state: { ...state, menu: null }, effects: [{ type: "quit" }] };
+    case "openClicked":
+      if (state.phase !== "empty" && state.phase !== "ready") return same({ ...state, menu: null });
+      if (state.modal.type !== "none") return same({ ...state, menu: null });
+      return { state: { ...state, menu: null, modal: { type: "pickingPackage" } }, effects: [{ type: "pickPackage" }] };
+    case "aboutClicked":
+      if (state.modal.type !== "none") return same({ ...state, menu: null });
+      return same({ ...state, menu: null, modal: { type: "about" } });
+    case "modalClosed":
+      if (state.modal.type === "about") return same({ ...state, modal: { type: "none" } });
+      return same(state);
+
+    case "extractSelectedClicked":
+      return startExtract({ ...state, menu: null }, state.folder, state.selection);
+    case "extractAllClicked":
+      return startExtract({ ...state, menu: null }, ROOT, state.pkg ? state.pkg.children[ROOT] : []);
+    case "cancelClicked":
+      if (!isBusy(state) || state.cancelling) return same(state);
+      return { state: { ...state, cancelling: true }, effects: [{ type: "cancel" }] };
+
+    case "upClicked": {
+      const parent = state.pkg?.nodes[state.folder]?.parent ?? -1;
+      if (state.filter) return same({ ...state, filter: "" });
+      return same(parent >= 0 ? navigate(state, parent) : state);
+    }
+    case "treeNodeClicked":
+      return same(navigate(state, event.id));
+    case "treeToggleClicked": {
+      const open = state.expanded.includes(event.id);
+      return same({
+        ...state,
+        expanded: open ? state.expanded.filter((i) => i !== event.id) : [...state.expanded, event.id],
+      });
+    }
+    case "treeResized":
+      return same({ ...state, treeWidth: Math.round(Math.min(600, Math.max(140, event.width))) });
+
+    case "rowClicked": {
+      const { id, ctrl, shift } = event;
+      if (!state.pkg) return same(state);
+      if (shift && state.anchor !== null) {
+        const r = range(listIds(state), state.anchor, id);
+        const selection = ctrl ? [...new Set([...state.selection, ...r])] : r;
+        return select(state, selection, state.anchor, id);
+      }
+      if (ctrl) {
+        const has = state.selection.includes(id);
+        return select(state, has ? state.selection.filter((i) => i !== id) : [...state.selection, id], id, id);
+      }
+      return select(state, [id], id, id);
+    }
+    case "rowDoubleClicked":
+      return openItem(state, event.id);
+    case "rowDragStarted": {
+      const pkg = state.pkg;
+      if (state.phase !== "ready" || !pkg || state.modal.type !== "none") return same(state);
+      const picked = state.selection.includes(event.id) ? state.selection : [event.id];
+      const base = select(state, picked, picked === state.selection ? state.anchor : event.id, event.id);
+      const request: DragRequest = {
+        packageId: pkg.id,
+        base: state.folder,
+        ids: picked,
+        includeMeta: state.settings.includeMeta,
+      };
+      return {
+        state: { ...base.state, menu: null, phase: "dragging", progress: null, cancelling: false },
+        effects: [...base.effects, { type: "drag", request }],
+      };
+    }
+    case "listBackgroundClicked":
+      return select(state, [], null, null);
+    case "listKey":
+      return onListKey(state, event.key, event.shift, event.page);
+    case "sortClicked":
+      return same({
+        ...state,
+        sort: { key: event.key, desc: state.sort.key === event.key ? !state.sort.desc : false },
+      });
+    case "filterChanged":
+      return same({ ...state, filter: event.text, selection: [], anchor: null, focus: null, preview: null });
+
+    case "destChanged":
+      return same({ ...state, destDraft: event.text });
+    case "destCommitted": {
+      const dest = state.destDraft.trim();
+      if (dest === state.settings.dest) return same(state);
+      const settings = { ...state.settings, dest };
+      return { state: { ...state, settings }, effects: [{ type: "saveSettings", settings }] };
+    }
+    case "pickDestClicked":
+      if (state.modal.type !== "none") return same(state);
+      return {
+        state: { ...state, modal: { type: "pickingDest" } },
+        effects: [{ type: "pickDest", current: state.destDraft }],
+      };
+    case "revealDestClicked": {
+      const dest = state.destDraft.trim();
+      return dest ? { state, effects: [{ type: "reveal", path: dest }] } : same(state);
+    }
+    case "includeMetaToggled": {
+      if (isBusy(state)) return same(state);
+      const settings = { ...state.settings, includeMeta: !state.settings.includeMeta };
+      return { state: { ...state, settings }, effects: [{ type: "saveSettings", settings }] };
+    }
+
+    case "conflictChosen": {
+      const modal = state.modal;
+      if (modal.type !== "conflict" || state.phase !== "ready") return same(state);
+      if (event.choice === "cancel") return same({ ...state, modal: { type: "none" } });
+      const request: ExtractRequest = { ...modal.request, onConflict: event.choice };
+      return {
+        state: {
+          ...state,
+          modal: { type: "none" },
+          phase: "extracting",
+          progress: null,
+          cancelling: false,
+          extracting: request,
+        },
+        effects: [{ type: "extract", request }],
+      };
+    }
+    case "noticeDismissed":
+      return same({ ...state, notices: state.notices.filter((n) => n.id !== event.id) });
+    case "noticeRevealClicked": {
+      const n = state.notices.find((x) => x.id === event.id);
+      return n?.reveal ? { state, effects: [{ type: "reveal", path: n.reveal }] } : same(state);
+    }
+  }
+}

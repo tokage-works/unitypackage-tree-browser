@@ -70,8 +70,6 @@ export interface ViewModel {
   menu: {
     open: Menu | null;
     canOpen: boolean;
-    canExtractSelected: boolean;
-    canExtractAll: boolean;
     /** 展開先へ展開（Ctrl+E）。選んだものがあればそれだけ、無ければすべて */
     canExtractToDest: boolean;
     canQuit: boolean;
@@ -220,8 +218,6 @@ export function viewModel(state: State): ViewModel {
     menu: {
       open: state.menu,
       canOpen: idle,
-      canExtractSelected,
-      canExtractAll,
       canExtractToDest: canExtractSelected || canExtractAll,
       canQuit: idle,
     },

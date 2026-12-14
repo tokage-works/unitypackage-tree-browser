@@ -16,21 +16,14 @@ export function MenuBar({ props, onEvent }: { props: ViewModel["menu"]; onEvent:
       label: "ファイル(F)",
       items: [
         { label: "開く…", shortcut: "Ctrl+O", enabled: props.canOpen, event: { type: "openClicked" } },
-        { label: "終了", shortcut: "Esc", enabled: props.canQuit, event: { type: "quitClicked" } },
-      ],
-    },
-    {
-      id: "extract",
-      label: "展開(E)",
-      items: [
+        // 選んだものがあればそれだけ、無ければすべてを、展開先のバーのフォルダーへ
         {
           label: "展開先へ展開",
           shortcut: "Ctrl+E",
           enabled: props.canExtractToDest,
           event: { type: "extractShortcutPressed" },
         },
-        { label: "選んだものを展開", enabled: props.canExtractSelected, event: { type: "extractSelectedClicked" } },
-        { label: "すべて展開", enabled: props.canExtractAll, event: { type: "extractAllClicked" } },
+        { label: "終了", shortcut: "Esc", enabled: props.canQuit, event: { type: "quitClicked" } },
       ],
     },
     {

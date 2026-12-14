@@ -34,7 +34,7 @@ export type Phase =
   /** ファイルを書き出して、関連付けで開いている */
   | "launching";
 
-export type Menu = "file" | "extract" | "help";
+export type Menu = "file" | "help";
 
 export type Modal =
   | { type: "none" }

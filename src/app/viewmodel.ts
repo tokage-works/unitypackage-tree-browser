@@ -3,7 +3,7 @@
 import { listIds, type SortKey, typeName } from "./listing";
 import { isBusy, type Menu, type Modal, type Notice, type PreviewMode, type State } from "./machine";
 import { ancestry, displayPath, folderChildren, kindKey, type Pkg, ROOT, visibleTree } from "./pkg";
-import type { BuildInfo, OutlineRow } from "./types";
+import type { BuildInfo, ModelFormat, OutlineRow } from "./types";
 
 export function formatSize(bytes: number): string {
   // エクスプローラーと同じく KB で切り上げる
@@ -142,6 +142,8 @@ export type PreviewBody =
       text: string;
       textNote: string | null;
     }
+  /** 3D モデル。id が変わったら描き直す */
+  | { kind: "model"; name: string; id: number; format: ModelFormat; data: ArrayBuffer; caption: string; hint: string }
   | { kind: "message"; name: string; text: string };
 
 export type OutlineRowView = {
@@ -221,6 +223,23 @@ function previewBody(state: State, pkg: Pkg): PreviewBody {
         text: c.text,
         textNote: c.truncated ? TEXT_NOTE : null,
       };
+    case "model": {
+      const s = c.stats;
+      const caption = !s
+        ? "描いています…"
+        : s.triangles === 0
+          ? "形がありません（アニメーションだけのファイルかもしれません）"
+          : `メッシュ ${s.meshes.toLocaleString()} 個 · 三角形 ${s.triangles.toLocaleString()}`;
+      return {
+        kind: "model",
+        name,
+        id: p.id,
+        format: c.format,
+        data: c.data,
+        caption,
+        hint: "ドラッグで回す · ホイールで寄る · 右ドラッグで動かす · ダブルクリックで戻す（色とテクスチャは出しません）",
+      };
+    }
     case "message":
       return { kind: "message", name, text: c.text };
   }

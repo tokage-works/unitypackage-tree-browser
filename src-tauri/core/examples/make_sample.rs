@@ -1,5 +1,5 @@
 //! 時間を測るための、合成の unitypackage を作る（中身は乱数なので圧縮が効かない）。
-//! プレビューの確認用に、最後のフォルダに readme.txt・Chair.prefab・Spinner.cs を入れる。
+//! プレビューの確認用に、最後のフォルダに readme.txt・Chair.prefab・Spinner.cs・Cube.obj・Cube.fbx を入れる。
 //!   cargo run --release -p uptb-core --example make_sample -- <出力先> <大きさ MB> [ファイル数]
 
 use std::fs::File;
@@ -107,6 +107,74 @@ fn main() {
         format!("{guid}/pathname"),
         format!("Assets/Sample/Folder{:02}/Chair.prefab", folders - 1).as_bytes(),
     );
+    // 3D 表示の確認に使う立方体（obj と、テキスト形式の fbx）
+    for (guid, name, body) in [
+        ("0000000000000000000000000000c0b1", "Cube.obj", CUBE_OBJ),
+        ("0000000000000000000000000000c0b2", "Cube.fbx", CUBE_FBX),
+    ] {
+        add(&mut b, format!("{guid}/asset"), body.as_bytes());
+        add(
+            &mut b,
+            format!("{guid}/pathname"),
+            format!("Assets/Sample/Folder{:02}/{name}", folders - 1).as_bytes(),
+        );
+    }
     b.into_inner().unwrap().finish().unwrap().flush().unwrap();
     println!("作りました: {out}（{count} ファイル、1つ {per_file} バイト）");
 }
+
+const CUBE_OBJ: &str = "o Cube
+v -1 -1 -1
+v 1 -1 -1
+v 1 1 -1
+v -1 1 -1
+v -1 -1 1
+v 1 -1 1
+v 1 1 1
+v -1 1 1
+f 1 4 3 2
+f 5 6 7 8
+f 1 2 6 5
+f 2 3 7 6
+f 3 4 8 7
+f 4 1 5 8
+";
+
+const CUBE_FBX: &str = "; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+\tFBXHeaderVersion: 1003
+\tFBXVersion: 7400
+}
+GlobalSettings:  {
+\tVersion: 1000
+\tProperties70:  {
+\t\tP: \"UpAxis\", \"int\", \"Integer\", \"\",1
+\t\tP: \"UpAxisSign\", \"int\", \"Integer\", \"\",1
+\t\tP: \"FrontAxis\", \"int\", \"Integer\", \"\",2
+\t\tP: \"FrontAxisSign\", \"int\", \"Integer\", \"\",1
+\t\tP: \"CoordAxis\", \"int\", \"Integer\", \"\",0
+\t\tP: \"CoordAxisSign\", \"int\", \"Integer\", \"\",1
+\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",1
+\t}
+}
+Objects:  {
+\tGeometry: 1000, \"Geometry::Cube\", \"Mesh\" {
+\t\tVertices: *24 {
+\t\t\ta: -1,-1,-1,1,-1,-1,1,1,-1,-1,1,-1,-1,-1,1,1,-1,1,1,1,1,-1,1,1
+\t\t}
+\t\tPolygonVertexIndex: *24 {
+\t\t\ta: 0,3,2,-2,4,5,6,-8,0,1,5,-5,1,2,6,-6,2,3,7,-7,3,0,4,-8
+\t\t}
+\t\tGeometryVersion: 124
+\t}
+\tModel: 2000, \"Model::Cube\", \"Mesh\" {
+\t\tVersion: 232
+\t\tProperties70:  {
+\t\t}
+\t}
+}
+Connections:  {
+\tC: \"OO\",1000,2000
+\tC: \"OO\",2000,0
+}
+";

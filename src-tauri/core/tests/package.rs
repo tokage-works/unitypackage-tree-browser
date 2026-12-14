@@ -373,10 +373,29 @@ fn プレビューのために1つだけ読む() {
             size: None
         }
     );
-    // テキストでないと分かっているものは読まない
+    // 3D モデルは、ここでは読まない（画面が描くときに read_model で読む）
     assert_eq!(
         preview::load(&pkg, "cccc", "body.fbx", 3, &no, &|_| None).unwrap(),
-        Content::Unsupported
+        Content::Model { format: "fbx" }
+    );
+    assert_eq!(
+        preview::read_model(&pkg, "cccc", &no).unwrap(),
+        Some(b"FBX".to_vec())
+    );
+    assert_eq!(preview::read_model(&pkg, "zzzz", &no).unwrap(), None);
+    assert_eq!(
+        preview::load(
+            &pkg,
+            "cccc",
+            "body.fbx",
+            preview::MODEL_LIMIT + 1,
+            &no,
+            &|_| None
+        )
+        .unwrap(),
+        Content::TooLarge {
+            limit: preview::MODEL_LIMIT
+        }
     );
     assert_eq!(
         preview::load(&pkg, "zzzz", "none.txt", 1, &no, &|_| None).unwrap(),

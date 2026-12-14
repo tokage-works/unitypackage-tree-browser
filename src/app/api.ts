@@ -14,6 +14,7 @@ import type {
   ShellMenu,
   PackageDto,
   PreviewContent,
+  PreviewDto,
   Progress,
   Settings,
 } from "./types";
@@ -36,7 +37,13 @@ export const api = {
   startDrag: (request: DragRequest) => call<DragOutcome>("start_drag", { request }),
   openItem: (packageId: number, id: number) => call<void>("open_item", { packageId, id }),
   reveal: (path: string) => call<void>("reveal", { path }),
-  preview: (packageId: number, id: number) => call<PreviewContent>("preview", { packageId, id }),
+  /** 3D モデルは、中身をバイト列のまま（文字に直さずに）受け取る */
+  preview: async (packageId: number, id: number): Promise<PreviewContent> => {
+    const dto = await call<PreviewDto>("preview", { packageId, id });
+    if (dto.kind !== "model") return dto;
+    const data = await call<ArrayBuffer>("preview_model", { packageId, id });
+    return { kind: "model", format: dto.format, data, stats: null };
+  },
   fileKinds: (exts: string[]) => call<FileKind[]>("file_kinds", { exts }),
   pickPackage: () => call<string | null>("pick_package"),
   pickDest: (current: string) => call<string | null>("pick_dest", { current }),

@@ -16,6 +16,7 @@ import type {
   ExtractOutcome,
   ExtractRequest,
   FileKind,
+  ModelStats,
   PackageDto,
   PreviewContent,
   Progress,
@@ -162,6 +163,10 @@ export type Event =
   | { type: "treeKey"; key: TreeKey; page: number }
   | { type: "previewResized"; width: number }
   | { type: "previewModeChanged"; mode: PreviewMode }
+  /** 3D モデルを描き終えた */
+  | { type: "previewModelReady"; id: number; stats: ModelStats }
+  /** 3D モデルを描けなかった（読み込めない形式など） */
+  | { type: "previewModelFailed"; id: number }
   | { type: "rowClicked"; id: number; ctrl: boolean; shift: boolean }
   | { type: "rowDoubleClicked"; id: number }
   | { type: "rowDragStarted"; id: number }
@@ -716,6 +721,17 @@ export function transition(state: State, event: Event): Result {
       return onTreeKey(state, event.key, event.page);
     case "previewResized":
       return same({ ...state, previewWidth: Math.round(Math.min(1000, Math.max(180, event.width))) });
+    case "previewModelReady": {
+      const p = state.preview;
+      if (p?.id !== event.id || p.content?.kind !== "model") return same(state);
+      return same({ ...state, preview: { ...p, content: { ...p.content, stats: event.stats } } });
+    }
+    case "previewModelFailed": {
+      const p = state.preview;
+      if (p?.id !== event.id || p.content?.kind !== "model") return same(state);
+      const text = "モデルを読み込めませんでした（古い形式の FBX か、壊れている可能性があります）";
+      return same({ ...state, preview: { ...p, content: { kind: "message", text } } });
+    }
     case "previewModeChanged":
       return same({ ...state, previewMode: event.mode });
 

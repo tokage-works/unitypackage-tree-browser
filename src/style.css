@@ -546,6 +546,27 @@ img {
   -webkit-user-select: text;
 }
 
+/* 3D モデル */
+.model {
+  flex: 1;
+  min-height: 120px;
+  position: relative;
+  overflow: hidden;
+}
+
+.model canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.preview__help {
+  font-size: 11px;
+}
+
 /* シーン・Prefab：構成とテキストの切り替え */
 .preview__modes {
   display: flex;

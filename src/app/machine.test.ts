@@ -151,6 +151,22 @@ describe("選ぶ", () => {
     expect(s.previewMode).toBe("text");
   });
 
+  it("3D モデルは、描けたらメッシュと三角形の数を、描けなければ理由を出す", () => {
+    let s = run(opened(), { type: "treeNodeClicked", id: 2 }, { type: "rowClicked", id: 4, ctrl: false, shift: false }).state;
+    s = transition(s, { type: "previewTimerFired", id: 4 }).state;
+    const data = new ArrayBuffer(8);
+    s = transition(s, { type: "previewLoaded", id: 4, content: { kind: "model", format: "fbx", data, stats: null } }).state;
+    expect(viewModel(s).preview?.body).toMatchObject({ kind: "model", id: 4, format: "fbx", data, caption: "描いています…" });
+    // 前のファイルの知らせは捨てる
+    expect(transition(s, { type: "previewModelReady", id: 3, stats: { meshes: 1, triangles: 1 } }).state).toBe(s);
+    const ready = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 2, triangles: 12345 } }).state;
+    expect(viewModel(ready).preview?.body).toMatchObject({ caption: "メッシュ 2 個 · 三角形 12,345" });
+    const empty = transition(s, { type: "previewModelReady", id: 4, stats: { meshes: 0, triangles: 0 } }).state;
+    expect(viewModel(empty).preview?.body).toMatchObject({ caption: expect.stringContaining("形がありません") });
+    const failed = transition(s, { type: "previewModelFailed", id: 4 }).state;
+    expect(viewModel(failed).preview?.body).toMatchObject({ kind: "message", text: expect.stringContaining("読み込めませんでした") });
+  });
+
   it("フォルダーや複数を選んだら、プレビューは案内だけ", () => {
     let s = run(opened(), { type: "rowClicked", id: 2, ctrl: false, shift: false }).state;
     expect(s.preview).toBeNull();

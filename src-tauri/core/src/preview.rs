@@ -4,7 +4,8 @@
 //! - 画像：png・jpg などはそのまま返す。tga は png に直す（大きければ縮める）
 //! - シーン・Prefab：全体を読み、GameObject の親子とコンポーネントの一覧を作る（[`crate::outline`]）。テキストも返す
 //! - それ以外：先頭を読み、テキストなら文字にして返す（UTF-8・UTF-16・Shift_JIS）。バイナリなら返さない
-//! - 音声・動画・3D モデルなど、テキストでないと分かっているものは読まない
+//! - 3D モデル（fbx・obj）：ここでは読まず、画面が描くときに [`read_model`] で中身を渡す
+//! - 音声・動画など、テキストでないと分かっているものは読まない
 
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -22,6 +23,8 @@ pub const DECODE_LIMIT: u64 = 64 * 1024 * 1024;
 pub const TEXT_LIMIT: u64 = 512 * 1024;
 /// 構成を読むシーン・Prefab の大きさの上限（超えたらテキストの先頭だけを見せる）
 pub const OUTLINE_LIMIT: u64 = 32 * 1024 * 1024;
+/// 画面で描く 3D モデルの大きさの上限
+pub const MODEL_LIMIT: u64 = 64 * 1024 * 1024;
 /// 変換した画像の長い辺の上限（超えたら縮める）
 const MAX_SIDE: u32 = 2048;
 
@@ -32,6 +35,8 @@ pub enum Plan {
     Image(&'static str),
     /// png に直してから見せる画像（tga）
     Decode,
+    /// 画面で描く 3D モデル（"fbx"・"obj"）
+    Model(&'static str),
     /// シーン・Prefab。全体を読んで構成を作る
     Outline,
     /// 先頭を読んで、テキストかどうかを見る
@@ -42,8 +47,7 @@ pub enum Plan {
 
 /// テキストではないと分かっている拡張子
 const SKIP: &[&str] = &[
-    // 3D モデル
-    "fbx",
+    // 3D モデル（まだ描けないもの）
     "blend",
     "max",
     "ma",
@@ -119,6 +123,8 @@ pub fn plan(name: &str) -> Plan {
         "svg" => Plan::Image("image/svg+xml"),
         "tga" => Plan::Decode,
         "prefab" | "unity" => Plan::Outline,
+        "fbx" => Plan::Model("fbx"),
+        "obj" => Plan::Model("obj"),
         e if SKIP.contains(&e) => Plan::Skip,
         _ => Plan::Sniff,
     }
@@ -145,6 +151,8 @@ pub enum Content {
         /// テキストを先頭で切った
         truncated: bool,
     },
+    /// 画面で描く 3D モデル。中身は [`read_model`] で読む
+    Model { format: &'static str },
     /// テキストではなかった
     Binary,
     /// 上限より大きいので読んでいない
@@ -221,6 +229,8 @@ pub fn load(
             })
         }
         Plan::Outline => sniff(package, guid, cancel),
+        Plan::Model(_) if size > MODEL_LIMIT => Ok(Content::TooLarge { limit: MODEL_LIMIT }),
+        Plan::Model(format) => Ok(Content::Model { format }),
         Plan::Skip => Ok(Content::Unsupported),
         Plan::Image(mime) => {
             if size > IMAGE_LIMIT {
@@ -253,6 +263,11 @@ pub fn load(
         }
         Plan::Sniff => sniff(package, guid, cancel),
     }
+}
+
+/// 3D モデルの中身を読む（[`MODEL_LIMIT`] まで）。見つからなければ None
+pub fn read_model(package: &Path, guid: &str, cancel: &AtomicBool) -> Result<Option<Vec<u8>>> {
+    Ok(read_asset(package, guid, MODEL_LIMIT, cancel)?.map(|(bytes, _)| bytes))
 }
 
 /// 先頭を読み、テキストなら文字にする
@@ -350,7 +365,9 @@ mod tests {
         assert_eq!(plan("Face.PNG"), Plan::Image("image/png"));
         assert_eq!(plan("a.jpeg"), Plan::Image("image/jpeg"));
         assert_eq!(plan("tex.tga"), Plan::Decode);
-        assert_eq!(plan("body.fbx"), Plan::Skip);
+        assert_eq!(plan("body.FBX"), Plan::Model("fbx"));
+        assert_eq!(plan("prop.obj"), Plan::Model("obj"));
+        assert_eq!(plan("scene.blend"), Plan::Skip);
         assert_eq!(plan("voice.wav"), Plan::Skip);
         assert_eq!(plan("Script.cs"), Plan::Sniff);
         assert_eq!(plan("Material.mat"), Plan::Sniff);

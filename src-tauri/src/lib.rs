@@ -44,6 +44,7 @@ pub fn run() {
             commands::open_item,
             commands::reveal,
             commands::preview,
+            commands::preview_model,
             commands::file_kinds,
             commands::pick_package,
             commands::pick_dest,

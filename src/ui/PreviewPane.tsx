@@ -1,5 +1,9 @@
+import { lazy, Suspense } from "react";
 import type { Event, PreviewMode } from "../app/machine";
 import type { ViewModel } from "../app/viewmodel";
+
+// three.js は大きいので、3D モデルを初めて選んだときに読み込む
+const ModelView = lazy(() => import("./ModelView"));
 
 const MODES: { mode: PreviewMode; label: string }[] = [
   { mode: "outline", label: "構成" },
@@ -37,6 +41,15 @@ export function PreviewPane({
             <>
               {b.note && <div className="preview__caption">{b.note}</div>}
               <pre className="preview__text">{b.text}</pre>
+            </>
+          )}
+          {b.kind === "model" && (
+            <>
+              <Suspense fallback={<div className="preview__hint">読み込んでいます…</div>}>
+                <ModelView key={b.id} id={b.id} format={b.format} data={b.data} onEvent={onEvent} />
+              </Suspense>
+              <div className="preview__caption">{b.caption}</div>
+              <div className="preview__caption preview__help">{b.hint}</div>
             </>
           )}
           {b.kind === "outline" && (

@@ -102,11 +102,11 @@ try {
   await dispatch({ type: "extractAllClicked" });
   s = await until((s) => s.phase === "ready" && s.extracting === null);
   check(s.modal.type === "none", "すべて展開はぶつからない");
-  check(/^143 個/.test(s.notices.at(-1)?.text ?? ""), `ファイル63（readme・prefab・cs を含む）＋.meta 60＋フォルダの .meta 20（${s.notices.at(-1)?.text}）`);
+  check(/^145 個/.test(s.notices.at(-1)?.text ?? ""), `ファイル65（readme・prefab・cs・obj・fbx を含む）＋.meta 60＋フォルダの .meta 20（${s.notices.at(-1)?.text}）`);
   // もう一度すべて展開 → 確認 → 上書き
   await dispatch({ type: "extractAllClicked" });
   s = await until((s) => s.phase === "ready" && s.modal.type === "conflict");
-  check(s.modal.count === 143, `上書きの確認（${s.modal.count}）`);
+  check(s.modal.count === 145, `上書きの確認（${s.modal.count}）`);
   await dispatch({ type: "conflictChosen", choice: "overwrite" });
   s = await until((s) => s.phase === "ready" && s.modal.type === "none" && s.extracting === null);
   check(s.notices.filter((n) => n.kind === "info").length === 1, "完了の知らせは最新の1つだけ");
@@ -178,6 +178,18 @@ try {
   await sleep(100);
   check((await text(".preview__text")).includes("m_Component"), "プレビュー：テキストに切り替える");
   await dispatch({ type: "previewModeChanged", mode: "outline" });
+
+  // 3D モデル：obj と fbx（テキスト形式）の立方体を描く。三角形は 6 面 × 2
+  for (const file of ["Cube.obj", "Cube.fbx"]) {
+    const model = s.pkg.children[lastFolder].find((i) => s.pkg.nodes[i].name === file);
+    await dispatch({ type: "rowClicked", id: model, ctrl: false, shift: false });
+    s = await until((s) => s.preview?.id === model && (s.preview.content?.kind === "message" || s.preview.content?.stats));
+    const c = s.preview.content;
+    check(c.kind === "model" && c.stats.meshes === 1 && c.stats.triangles === 12, `プレビュー：${file} を 3D で描く（${c.kind === "model" ? JSON.stringify(c.stats) : c.text}）`);
+    check(await page.run("!!document.querySelector('.model canvas')"), `プレビュー：${file} の canvas`);
+  }
+  await sleep(200);
+  await page.shot(join(outDir, "10-model.png"));
 
   // ツリーのキー操作：上で前のフォルダー、左で親へ、右で開いて最初の子へ
   await page.run("document.querySelector('.tree').focus()");

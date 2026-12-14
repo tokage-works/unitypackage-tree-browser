@@ -119,8 +119,20 @@ export type PreviewContent =
   | { kind: "text"; text: string; truncated: boolean }
   /** シーン・Prefab の構成と、テキスト */
   | { kind: "outline"; rows: OutlineRow[]; rowsTruncated: boolean; text: string; truncated: boolean }
+  /** 3D モデル。data はファイルの中身。stats は画面が描いたあとに分かる */
+  | { kind: "model"; format: ModelFormat; data: ArrayBuffer; stats: ModelStats | null }
   /** 見せられないときの理由 */
   | { kind: "message"; text: string };
+
+export type ModelFormat = "fbx" | "obj";
+
+/** 描いた 3D モデルの、メッシュと三角形の数 */
+export type ModelStats = { meshes: number; triangles: number };
+
+/** Rust の preview が返すもの。3D モデルは種類だけを返し、中身は preview_model で別に受け取る */
+export type PreviewDto =
+  | Exclude<PreviewContent, { kind: "model" }>
+  | { kind: "model"; format: ModelFormat };
 
 /** シーン・Prefab の構成の1行（GameObject か、入れ子の Prefab） */
 export type OutlineRow = {

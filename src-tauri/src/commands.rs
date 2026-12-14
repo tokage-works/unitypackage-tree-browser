@@ -729,6 +729,8 @@ pub enum PreviewDto {
         /// テキストを先頭で切った
         truncated: bool,
     },
+    /// 画面で描く 3D モデル（"fbx"・"obj"）。中身は preview_model で渡す
+    Model { format: String },
     /// 見せられないときの理由
     Message { text: String },
 }
@@ -762,6 +764,7 @@ impl PreviewDto {
                         })
                         .sum::<usize>()
             }
+            PreviewDto::Model { format } => format.len(),
             PreviewDto::Message { text } => text.len(),
         }
     }
@@ -882,6 +885,16 @@ pub fn preview(
                     },
                 ));
             }
+            Ok(Content::Model { format }) => {
+                return Ok(remember(
+                    &state,
+                    package_id,
+                    id,
+                    PreviewDto::Model {
+                        format: format.to_owned(),
+                    },
+                ));
+            }
             Ok(Content::Binary) => "バイナリのファイルのため、中を表示できません".to_string(),
             Ok(Content::Unsupported) => "この種類のファイルは、中を表示できません".to_string(),
             Ok(Content::TooLarge { limit }) => limit_text(limit),
@@ -904,6 +917,45 @@ pub fn preview(
             None => PreviewDto::Message { text: reason },
         };
         Ok(remember(&state, package_id, id, dto))
+    })
+}
+
+/// 3D モデルの中身を、バイト列のまま画面へ渡す（preview が Model を返したあとに呼ばれる）。
+/// プレビューと同じく、次の依頼が来たら読みかけのものは中止する
+#[tauri::command(async)]
+pub fn preview_model(
+    state: State<'_, AppState>,
+    package_id: u64,
+    id: usize,
+) -> Result<tauri::ipc::Response, String> {
+    guard(|| {
+        let package = current(&state, package_id)?;
+        let node = package.tree.nodes.get(id).ok_or("項目が見つかりません")?;
+        let asset = node
+            .asset
+            .filter(|_| node.kind == Kind::File)
+            .map(|a| &package.assets[a])
+            .ok_or("項目が見つかりません")?;
+        if !matches!(
+            uptb_core::preview::plan(&node.name),
+            uptb_core::preview::Plan::Model(_)
+        ) || node.size > uptb_core::preview::MODEL_LIMIT
+        {
+            return Err("この種類のファイルは、中を表示できません".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(old) = lock(&state.preview_job).replace(cancel.clone()) {
+            old.store(true, Ordering::Relaxed);
+        }
+        match uptb_core::preview::read_model(&package.path, &asset.guid, &cancel) {
+            Ok(Some(bytes)) => Ok(tauri::ipc::Response::new(bytes)),
+            Ok(None) => Err("パッケージの中に見つかりませんでした".into()),
+            Err(uptb_core::Error::Cancelled) => Err("中止しました".into()),
+            Err(e) => {
+                log::failure("preview_model", e.kind());
+                Err("読み込めませんでした".into())
+            }
+        }
     })
 }
 

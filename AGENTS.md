@@ -18,7 +18,7 @@ Explzhのように、そのままエクスプローラー風で表示、DnDで�
 - identifier は `io.github.tokage-works.unitypackage-tree-browser`（変えない）。Velopack の packId はこれと別の名前にする
 - .meta は既定では出さない（ツールバーの「.meta も出す」で切り替え、設定に残す）
 - unitypackage の読み書きは `src-tauri/core`（Tauri に依存しない。`npm run test:rust` で試す）。gzip は途中から読めないので、開くときは索引だけを作り、展開のたびに頭から読み直す（1GB で読み込み 0.6 秒、全展開 6 秒）
-- プレビューは、展開などの処理（Job）とは別に動く。選んでから 150ms 待って読み（待ちは状態機械の previewTimer）、次の依頼が来たら読みかけを中止する。読み方は拡張子で決める（`core/src/preview.rs`）。Prefab・シーンの構成は、YAML を丸ごと解釈せず Unity が書く決まった形の行だけを読む（`core/src/outline.rs`）。3D 表示はまだしない
+- プレビューは、展開などの処理（Job）とは別に動く。選んでから 150ms 待って読み（待ちは状態機械の previewTimer）、次の依頼が来たら読みかけを中止する。読み方は拡張子で決める（`core/src/preview.rs`）。Prefab・シーンの構成は、YAML を丸ごと解釈せず Unity が書く決まった形の行だけを読む（`core/src/outline.rs`）。fbx・obj は three.js で描く（`src/ui/ModelView.tsx`。選んだときにだけ読み込む）。中身は preview_model でバイト列のまま渡す。形だけを灰色で描き、テクスチャは読みに行かない
 - `pathname` の `..`・絶対パスは展開しない。Windows で使えない文字・名前は置き換える（`core/src/sanitize.rs`）
 - エクスプローラーへのドラッグは、選んだものを `%TEMP%\unitypackage-tree-browser\<プロセス番号>\drag\` に書き出してから、`SHCreateDataObject` ＋ `SHDoDragDrop` で始める。書き出している間にボタンが離されたら始めない。一時フォルダは次の起動時に消す
 - 画面は Root（`src/app/`）の状態機械が唯一の仲介役。View は props を描き、操作を親へ上げるだけ

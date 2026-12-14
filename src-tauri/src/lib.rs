@@ -43,6 +43,7 @@ pub fn run() {
             commands::start_drag,
             commands::open_item,
             commands::reveal,
+            commands::open_link,
             commands::preview,
             commands::preview_model,
             commands::preview_scene,

@@ -701,6 +701,39 @@ pub fn reveal(path: String) -> Result<(), String> {
     })
 }
 
+/// バージョン情報から開くリンク。行き先はここで決め、画面からは種類だけを受け取る
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Link {
+    Site,
+    Github,
+    X,
+    Booth,
+}
+
+impl Link {
+    fn url(self) -> &'static str {
+        match self {
+            Link::Site => "https://tokage-lab.com/",
+            Link::Github => "https://github.com/tokage-works/unitypackage-tree-browser",
+            Link::X => "https://x.com/vrctokage",
+            Link::Booth => "https://tokageworks.booth.pm/",
+        }
+    }
+}
+
+/// 既定のブラウザでリンクを開く
+#[tauri::command(async)]
+pub fn open_link(link: Link) -> Result<(), String> {
+    guard(|| {
+        if win::shell_open(Path::new(link.url())) {
+            Ok(())
+        } else {
+            Err("ブラウザで開けませんでした".into())
+        }
+    })
+}
+
 /// プレビューの中身
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -1494,6 +1527,20 @@ mod tests {
         assert_eq!(name(r"C:\p\con.unitypackage"), "_con");
         assert_eq!(name(r"C:\p\trail .unitypackage"), "trail_");
         assert_eq!(name(r"C:\p\..unitypackage"), "package");
+    }
+
+    #[test]
+    fn リンクは決めた行き先だけを開く() {
+        let url = |s: &str| serde_json::from_str::<Link>(s).map(Link::url).ok();
+        assert_eq!(url(r#""booth""#), Some("https://tokageworks.booth.pm/"));
+        assert_eq!(url(r#""x""#), Some("https://x.com/vrctokage"));
+        assert_eq!(url(r#""site""#), Some("https://tokage-lab.com/"));
+        assert_eq!(
+            url(r#""github""#),
+            Some("https://github.com/tokage-works/unitypackage-tree-browser")
+        );
+        // URL そのものは受け取らない
+        assert_eq!(url(r#""https://example.com/""#), None);
     }
 
     #[test]

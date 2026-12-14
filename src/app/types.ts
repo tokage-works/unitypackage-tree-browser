@@ -167,3 +167,6 @@ export type OutlineRow = {
   /** 入れ子の Prefab の元のファイル名。パッケージに無ければ null */
   source: string | null;
 };
+
+/** バージョン情報から開くリンク：制作者のサイト・このツールのページ・X・BOOTH。行き先は Rust（commands.rs の open_link）が決める */
+export type Link = "site" | "github" | "x" | "booth";

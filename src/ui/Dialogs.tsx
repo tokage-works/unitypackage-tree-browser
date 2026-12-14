@@ -52,7 +52,24 @@ export function Dialogs({
         <div className="dialog" role="dialog" aria-label="バージョン情報">
           <h2 className="dialog__title">UnityPackage Tree Browser</h2>
           <p>unitypackage の中身をエクスプローラー風に表示して取り出すツール。</p>
+          <p className="dialog__credit">
+            制作：
+            <button type="button" className="link" onClick={() => onEvent({ type: "linkClicked", link: "site" })}>
+              tokage works
+            </button>
+          </p>
           <p className="dialog__version">{version}</p>
+          <p className="dialog__links">
+            <button type="button" className="link" onClick={() => onEvent({ type: "linkClicked", link: "github" })}>
+              このツールのページ（GitHub）
+            </button>
+            <button type="button" className="link" onClick={() => onEvent({ type: "linkClicked", link: "x" })}>
+              X（@vrctokage）
+            </button>
+            <button type="button" className="link" onClick={() => onEvent({ type: "linkClicked", link: "booth" })}>
+              BOOTH
+            </button>
+          </p>
           <div className="dialog__buttons">
             <button type="button" className="button is-primary" onClick={() => onEvent({ type: "modalClosed" })}>
               閉じる

@@ -11,6 +11,7 @@ import type {
   ExtractOutcome,
   ExtractRequest,
   FileKind,
+  Link,
   ShellMenu,
   PackageDto,
   PreviewContent,
@@ -37,6 +38,7 @@ export const api = {
   startDrag: (request: DragRequest) => call<DragOutcome>("start_drag", { request }),
   openItem: (packageId: number, id: number) => call<void>("open_item", { packageId, id }),
   reveal: (path: string) => call<void>("reveal", { path }),
+  openLink: (link: Link) => call<void>("open_link", { link }),
   /** 3D モデルは、中身をバイト列のまま（文字に直さずに）受け取る */
   preview: async (packageId: number, id: number): Promise<PreviewContent> => {
     const dto = await call<PreviewDto>("preview", { packageId, id });

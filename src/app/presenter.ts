@@ -74,6 +74,9 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
     case "reveal":
       api.reveal(effect.path).catch(failed);
       return;
+    case "openLink":
+      api.openLink(effect.link).catch(failed);
+      return;
     case "loadKinds":
       api.fileKinds(effect.keys).then((kinds) => dispatch({ type: "kindsLoaded", kinds }), failed);
       return;

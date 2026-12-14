@@ -339,6 +339,9 @@ describe("展開先へ展開（Ctrl+E）とパッケージ名のフォルダー"
   it("ダイアログを開いている間と処理中は何もしない", () => {
     const about = run(opened(), { type: "aboutClicked" }).state;
     expect(transition(about, { type: "extractShortcutPressed" }).effects).toEqual([]);
+    // バージョン情報のリンクは、出している間だけ開く
+    expect(transition(about, { type: "linkClicked", link: "booth" }).effects).toEqual([{ type: "openLink", link: "booth" }]);
+    expect(transition(opened(), { type: "linkClicked", link: "x" }).effects).toEqual([]);
     const busy = run(opened(), { type: "extractAllClicked" }).state;
     expect(transition(busy, { type: "extractShortcutPressed" }).effects).toEqual([]);
   });

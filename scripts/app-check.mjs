@@ -269,6 +269,10 @@ try {
   await dispatch({ type: "aboutClicked" });
   await sleep(150);
   check(/v\d+\.\d+\.\d+/.test(await text(".dialog__version")), "バージョン情報に版");
+  // 制作者とリンク（押すとブラウザが開くので、ここでは押さない）
+  check((await text(".dialog__credit")) === "制作：tokage works", "バージョン情報に制作者");
+  const links = await page.run("[...document.querySelectorAll('.dialog .link')].map((b) => b.textContent).join(',')");
+  check(links === "tokage works,このツールのページ（GitHub）,X（@vrctokage）,BOOTH", `バージョン情報にリンク（${links}）`);
   await page.shot(join(outDir, "6-about.png"));
   await dispatch({ type: "escapePressed" });
 

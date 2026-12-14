@@ -14,7 +14,7 @@ pub fn is_app_url(url: &Url) -> bool {
 }
 
 /// 自分の画面以外への移動・新しいウィンドウ・ダウンロードをすべて断る。
-/// 画面に外部へのリンクは無いので、既定のブラウザで開くこともしない
+/// バージョン情報のリンクは、画面から種類だけを受け取り、Rust が既定のブラウザで開く（commands.rs の open_link）
 pub fn restrict<'a, R: Runtime, M: tauri::Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {

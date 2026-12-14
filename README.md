@@ -82,6 +82,10 @@ npm run notices     # THIRD-PARTY-NOTICES.md を作り直す（cargo-about を�
 npm run release:local   # 配布物（Velopack の Setup・Portable.zip・exe 単体）を out\release\ に作る
 ```
 
+## 作った人
+
+tokage works（[サイト](https://tokage-lab.com/)・[X](https://x.com/vrctokage)・[BOOTH](https://tokageworks.booth.pm/)）。アプリの「ヘルプ」→「バージョン情報」からも開けます。
+
 ## ライセンス
 
 MIT License（[LICENSE](LICENSE)）。配布物に含まれる第三者のソフトウェアのライセンスは [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) にあります。

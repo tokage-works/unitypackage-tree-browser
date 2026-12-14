@@ -16,6 +16,7 @@ import type {
   ExtractOutcome,
   ExtractRequest,
   FileKind,
+  Link,
   ModelStats,
   PackageDto,
   PreviewContent,
@@ -155,6 +156,8 @@ export type Event =
   | { type: "shellMenuToggled" }
   | { type: "openClicked" }
   | { type: "aboutClicked" }
+  /** バージョン情報のリンク（行き先は Rust が決める） */
+  | { type: "linkClicked"; link: Link }
   | { type: "modalClosed" }
   | { type: "extractSelectedClicked" }
   | { type: "extractAllClicked" }
@@ -198,6 +201,8 @@ export type Effect =
   | { type: "drag"; request: DragRequest }
   | { type: "openItem"; packageId: number; id: number }
   | { type: "reveal"; path: string }
+  /** 既定のブラウザでリンクを開く */
+  | { type: "openLink"; link: Link }
   | { type: "loadKinds"; keys: string[] }
   /** ms ミリ秒後に previewTimerFired を返す */
   | { type: "previewTimer"; id: number; ms: number }
@@ -703,6 +708,8 @@ export function transition(state: State, event: Event): Result {
     case "aboutClicked":
       if (state.modal.type !== "none") return same({ ...state, menu: null });
       return same({ ...state, menu: null, modal: { type: "about" } });
+    case "linkClicked":
+      return state.modal.type === "about" ? { state, effects: [{ type: "openLink", link: event.link }] } : same(state);
     case "modalClosed":
       if (state.modal.type === "about" || state.modal.type === "settings") return same({ ...state, modal: { type: "none" } });
       return same(state);

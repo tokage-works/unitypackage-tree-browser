@@ -40,7 +40,7 @@ function run(state: State, ...events: Event[]) {
 
 const context = (startupPath: string | null = null): Event => ({
   type: "contextLoaded",
-  context: { version: "0.1.0", build: null, settings: { dest: "C:\\out", includeMeta: false }, notices: [], startupPath },
+  context: { version: "0.1.0", build: null, settings: { dest: "C:\\out", includeMeta: false }, notices: [], startupPath, update: null },
 });
 
 function opened(): State {
@@ -195,6 +195,28 @@ describe("ESC", () => {
     const s = run(opened(), { type: "extractAllClicked" }).state;
     expect(transition(s, { type: "escapePressed" }).effects).toEqual([{ type: "cancel" }]);
     expect(transition(s, { type: "quitClicked" }).effects).toEqual([]);
+  });
+});
+
+describe("自動更新", () => {
+  it("知らせを受けたらボタンを出し、押すと1回だけ頼む", () => {
+    const s = run(opened(), { type: "updateReady", version: "0.2.0" }).state;
+    expect(s.update).toBe("0.2.0");
+    const r = run(s, { type: "updateClicked" }, { type: "updateClicked" });
+    expect(r.effects).toEqual([{ type: "applyUpdate" }]);
+    // 失敗したら知らせて、もう一度押せる
+    const failed = transition(r.state, { type: "updateFailed", message: "更新を始められませんでした" }).state;
+    expect(failed.notices.at(-1)?.kind).toBe("error");
+    expect(transition(failed, { type: "updateClicked" }).effects).toEqual([{ type: "applyUpdate" }]);
+  });
+
+  it("処理中は更新を始めない", () => {
+    const s = run(opened(), { type: "updateReady", version: "0.2.0" }, { type: "extractAllClicked" }).state;
+    expect(transition(s, { type: "updateClicked" }).effects).toEqual([]);
+  });
+
+  it("新しい版が無ければ何もしない", () => {
+    expect(transition(opened(), { type: "updateClicked" }).effects).toEqual([]);
   });
 });
 

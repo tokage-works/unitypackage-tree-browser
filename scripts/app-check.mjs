@@ -131,6 +131,19 @@ try {
   await page.shot(join(outDir, "6-about.png"));
   await dispatch({ type: "escapePressed" });
 
+  // 自動更新のボタン（インストールしていない版なので、押すと失敗を知らせる）
+  await dispatch({ type: "updateReady", version: "9.9.9" });
+  await sleep(100);
+  check((await text(".status__update")).includes("v9.9.9"), "更新のボタンが出る");
+  await page.run("document.querySelector('.status__update').click()");
+  await sleep(500);
+  check(
+    (await page.run("[...document.querySelectorAll('.notice')].map((n) => n.textContent).join()")).includes(
+      "更新の準備ができていません",
+    ),
+    "インストールしていない版では更新できないと知らせる",
+  );
+
   // 壊れたファイル
   await dispatch({ type: "pathsDropped", paths: [join(work, "profile", "config", "nothing.unitypackage")] });
   s = await until((s) => s.phase === "ready");

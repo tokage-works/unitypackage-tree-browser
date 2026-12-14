@@ -99,7 +99,13 @@ export interface ViewModel {
   notices: Notice[];
   modal: Modal;
   dropOverlay: boolean;
-  status: { counts: string; path: string; version: string };
+  status: {
+    counts: string;
+    path: string;
+    version: string;
+    /** 新しい版の更新ボタン。無ければ出さない */
+    update: { label: string; enabled: boolean } | null;
+  };
 }
 
 function treeRows(state: State, pkg: Pkg): TreeRow[] {
@@ -228,6 +234,16 @@ export function viewModel(state: State): ViewModel {
     notices: state.notices,
     modal: state.modal,
     dropOverlay: state.dragOver,
-    status: { counts, path, version: versionLabel(state.version, state.build) },
+    status: {
+      counts,
+      path,
+      version: versionLabel(state.version, state.build),
+      update: state.update
+        ? {
+            label: state.updating ? `v${state.update} に更新しています…` : `再起動して v${state.update} に更新`,
+            enabled: !state.updating && !busy && state.modal.type === "none",
+          }
+        : null,
+    },
   };
 }

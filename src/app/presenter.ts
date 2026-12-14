@@ -104,6 +104,9 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
     case "saveSettings":
       api.saveSettings(effect.settings).catch(failed);
       return;
+    case "applyUpdate":
+      api.applyUpdate().catch((e) => dispatch({ type: "updateFailed", message: message(e) }));
+      return;
     case "quit":
       api.quit().catch(failed);
       return;
@@ -136,6 +139,7 @@ export function useRootPresenter(): { state: State; dispatch: (e: Event) => void
       onDragEnter: () => store.dispatch({ type: "dragEntered" }),
       onDragLeave: () => store.dispatch({ type: "dragLeft" }),
       onDrop: (paths) => store.dispatch({ type: "pathsDropped", paths }),
+      onUpdateReady: (version) => store.dispatch({ type: "updateReady", version }),
     })
       .then((unlisten) => {
         if (disposed) unlisten();

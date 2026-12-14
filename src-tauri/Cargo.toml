@@ -15,6 +15,8 @@ all = { level = "warn", priority = -1 }
 name = "unitypackage-tree-browser"
 version = "0.1.0"
 description = "unitypackage の中身をエクスプローラー風に表示して取り出す"
+# 更新の取得元（GitHub の Releases）。src/update.rs と scripts/release-info.mjs がここから読む
+repository = "https://github.com/tokage-works/unitypackage-tree-browser"
 edition.workspace = true
 publish.workspace = true
 
@@ -44,6 +46,8 @@ serde_json = "1"
 # アイコンの画素を PNG にして画面へ渡す
 png = "0.18"
 base64 = "0.22"
+# 配布と自動更新。版は .config/dotnet-tools.json の vpk と同じにする
+velopack = "=1.3.39-g8d2844f"
 
 [target.'cfg(windows)'.dependencies]
 # WebView2 の設定に触るため。wry と同じ版にする（違うと with_webview で受け取る型が合わない）

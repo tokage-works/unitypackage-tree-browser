@@ -38,6 +38,7 @@ export const api = {
   fileKinds: (exts: string[]) => call<FileKind[]>("file_kinds", { exts }),
   pickPackage: () => call<string | null>("pick_package"),
   pickDest: (current: string) => call<string | null>("pick_dest", { current }),
+  applyUpdate: () => call<void>("apply_update"),
   quit: () => call<void>("quit"),
 };
 
@@ -47,6 +48,7 @@ export interface HostHandlers {
   onDragEnter: () => void;
   onDragLeave: () => void;
   onDrop: (paths: string[]) => void;
+  onUpdateReady: (version: string) => void;
 }
 
 /** ホストからの知らせを購読する。戻り値で購読をやめる */
@@ -54,6 +56,7 @@ export async function subscribe(h: HostHandlers): Promise<UnlistenFn> {
   const offs = await Promise.all([
     listen<Progress>("job-progress", (e) => h.onProgress(e.payload)),
     listen<string>("open-path", (e) => h.onOpenPath(e.payload)),
+    listen<string>("update-ready", (e) => h.onUpdateReady(e.payload)),
     getCurrentWebview().onDragDropEvent((e) => {
       const p = e.payload;
       if (p.type === "enter") h.onDragEnter();

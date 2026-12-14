@@ -32,6 +32,21 @@ process.env.UPTB_BUILD_INFO = JSON.stringify({
 });
 console.log(`ビルドの情報：${process.env.UPTB_BUILD_INFO}`);
 
+// C のコードを含む依存（Velopack の通信が使う aws-lc-sys）は、ソースのパスを __FILE__ として exe に残す。
+// その場所は cargo のレジストリ（%USERPROFILE%\.cargo\…）なので、ユーザー名が入る。
+// --remap-path-prefix は C には効かないため、MSVC の /d1trimfile でレジストリまでを削る。
+// 長い名前と短い名前（8.3 形式。aws-lc-sys の一部のファイルはこちらで渡る）の両方を渡す
+const registry = join(process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "registry", "src");
+// cmd の引用符の扱いに合わせ、引数を Node に包ませずにそのまま渡す
+const shortName = spawnSync("cmd", ["/d", "/s", "/c", `"for %I in ("${registry}") do @echo %~sI"`], {
+  encoding: "utf8",
+  windowsVerbatimArguments: true,
+});
+const prefixes = [registry, shortName.status === 0 ? shortName.stdout.trim() : ""].filter(
+  (p, i, all) => p && !/\s/.test(p) && all.indexOf(p) === i,
+);
+process.env.CFLAGS_x86_64_pc_windows_msvc = prefixes.map((p) => `/d1trimfile:${p}\\`).join(" ");
+
 run("node", ["node_modules/vite/bin/vite.js", "build"]);
 run("node", [
   "scripts/with-target.mjs",

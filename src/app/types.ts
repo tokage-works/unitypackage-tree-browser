@@ -21,6 +21,8 @@ export interface Context {
   settings: Settings;
   notices: string[];
   startupPath: string | null;
+  /** ダウンロードまで済んだ新しい版 */
+  update: string | null;
 }
 
 export interface NodeDto {

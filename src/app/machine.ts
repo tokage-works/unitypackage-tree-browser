@@ -87,6 +87,10 @@ export interface State {
   build: BuildInfo | null;
   /** 今の展開の依頼（上書きの確認でそのまま出し直すため） */
   extracting: ExtractRequest | null;
+  /** ダウンロードまで済んだ新しい版（自動更新） */
+  update: string | null;
+  /** 更新を頼んで、終了を待っている */
+  updating: boolean;
 }
 
 export type ListKey = "up" | "down" | "home" | "end" | "pageUp" | "pageDown" | "enter" | "back" | "selectAll";
@@ -115,11 +119,14 @@ export type Event =
   | { type: "packagePicked"; path: string | null }
   | { type: "destPicked"; path: string | null }
   | { type: "commandFailed"; message: string }
+  | { type: "updateReady"; version: string }
+  | { type: "updateFailed"; message: string }
   // 画面の操作から
   | { type: "menuClicked"; menu: Menu }
   | { type: "menuClosed" }
   | { type: "escapePressed" }
   | { type: "quitClicked" }
+  | { type: "updateClicked" }
   | { type: "openClicked" }
   | { type: "aboutClicked" }
   | { type: "modalClosed" }
@@ -158,7 +165,8 @@ export type Effect =
   | { type: "pickPackage" }
   | { type: "pickDest"; current: string }
   | { type: "saveSettings"; settings: Settings }
-  | { type: "quit" };
+  | { type: "quit" }
+  | { type: "applyUpdate" };
 
 export interface Result {
   state: State;
@@ -191,6 +199,8 @@ export const initialState: State = {
   version: "",
   build: null,
   extracting: null,
+  update: null,
+  updating: false,
 };
 
 const BUSY: Phase[] = ["opening", "extracting", "dragging", "launching"];
@@ -380,6 +390,7 @@ export function transition(state: State, event: Event): Result {
         destDraft: context.settings.dest,
         version: context.version,
         build: context.build,
+        update: context.update ?? state.update,
       };
       for (const n of context.notices) next = withNotice(next, "error", n);
       const path = state.pendingOpen ?? context.startupPath;
@@ -519,6 +530,14 @@ export function transition(state: State, event: Event): Result {
     case "quitClicked":
       if (isBusy(state) || state.modal.type !== "none" || state.phase === "starting") return same({ ...state, menu: null });
       return { state: { ...state, menu: null }, effects: [{ type: "quit" }] };
+    case "updateReady":
+      return same({ ...state, update: event.version });
+    case "updateClicked":
+      if (!state.update || state.updating || isBusy(state) || state.modal.type !== "none" || state.phase === "starting")
+        return same(state);
+      return { state: { ...state, menu: null, updating: true }, effects: [{ type: "applyUpdate" }] };
+    case "updateFailed":
+      return same(withNotice({ ...state, updating: false }, "error", event.message));
     case "openClicked":
       if (state.phase !== "empty" && state.phase !== "ready") return same({ ...state, menu: null });
       if (state.modal.type !== "none") return same({ ...state, menu: null });

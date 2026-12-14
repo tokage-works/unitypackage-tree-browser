@@ -21,6 +21,7 @@ use uptb_core::tree::{self, Kind, Tree};
 
 use crate::messages::{describe_io, extract_message, open_message};
 use crate::settings::{self, Settings};
+use crate::update::Updater;
 use crate::{log, win};
 
 pub const EVENT_PROGRESS: &str = "job-progress";
@@ -50,6 +51,7 @@ pub struct AppState {
     pub next_id: AtomicU64,
     /// 拡張子ごとのアイコンと種類名
     pub kinds: Mutex<HashMap<String, FileKindDto>>,
+    pub updater: Arc<Updater>,
 }
 
 /// ロックを取る。どの値も1文で差し替えるだけなので、途中で壊れることはない。毒化しても使い続ける
@@ -147,6 +149,8 @@ pub struct Context {
     /// 画面に出すお知らせ（設定を退避した、など）
     notices: Vec<String>,
     startup_path: Option<String>,
+    /// ダウンロードまで済んだ新しい版（画面が知らせを受ける前に済んでいた場合）
+    update: Option<String>,
 }
 
 #[tauri::command(async)]
@@ -162,6 +166,7 @@ pub fn get_context(state: State<'_, AppState>, app: AppHandle) -> Result<Context
             settings: lock(&state.settings).clone(),
             notices: std::mem::take(&mut *lock(&state.notices)),
             startup_path: lock(&state.startup_path).take(),
+            update: state.updater.ready_version(),
         })
     })
 }
@@ -768,6 +773,14 @@ pub fn pick_dest(app: AppHandle, current: String) -> Result<Option<String>, Stri
             .and_then(|p| p.into_path().ok())
             .map(|p| p.display().to_string()))
     })
+}
+
+/// ダウンロードした新しい版を、終了したあとに入れて起動し直す
+#[tauri::command(async)]
+pub fn apply_update(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+    state.updater.apply_after_exit()?;
+    app.exit(0);
+    Ok(())
 }
 
 /// アプリを終える（ESC・メニューの「終了」）

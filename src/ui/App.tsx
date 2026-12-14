@@ -50,7 +50,7 @@ export function App() {
           <EmptyState starting={vm.phase === "starting" || vm.phase === "opening"} onEvent={dispatch} />
         )}
       </main>
-      <StatusBar props={vm.status} />
+      <StatusBar props={vm.status} onEvent={dispatch} />
       <Dialogs modal={vm.modal} version={vm.status.version} onEvent={dispatch} />
       {vm.dropOverlay && <div className="drop-overlay">ここに落とすと開きます</div>}
     </div>

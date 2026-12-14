@@ -542,6 +542,23 @@ img {
   text-overflow: ellipsis;
 }
 
+/* 新しい版の更新。ステータスバーの高さを変えないよう、枠を付けずに文字だけで出す */
+.status__update {
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #fff;
+}
+
+.status__update:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.status__update:disabled {
+  opacity: 0.6;
+}
+
 /* ダイアログ */
 .modal {
   position: fixed;

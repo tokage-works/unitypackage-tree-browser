@@ -3,6 +3,7 @@ mod log;
 mod messages;
 mod settings;
 mod shell;
+mod update;
 mod win;
 
 use std::collections::HashMap;
@@ -22,6 +23,11 @@ use crate::settings::Loaded;
 /// 画面の地の色（style.css の --bg と同じ）。読み込み前の白い画面を見せないため
 const BACKGROUND: Color = Color(0xf3, 0xf3, 0xf3, 0xff);
 pub(crate) const TITLE: &str = "UnityPackage Tree Browser";
+
+/// Velopack の起動時の処理。main の最初に呼ぶ（インストール・アンインストールのときはここで終わる）
+pub fn handle_installer() {
+    update::handle_startup();
+}
 
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -54,6 +60,7 @@ pub fn run() {
             commands::file_kinds,
             commands::pick_package,
             commands::pick_dest,
+            commands::apply_update,
             commands::quit,
         ])
         .setup(|app| {
@@ -91,6 +98,9 @@ pub fn run() {
             let cwd = std::env::current_dir().unwrap_or_default();
             let args: Vec<String> = std::env::args().collect();
             let temp_dir = prepare_temp(&dirs.temp);
+            // 前回ダウンロードしたままの新しい版があれば、ここで入れて起動し直す（ウィンドウを作る前）
+            let updater = Arc::new(update::Updater::new());
+            updater.apply_pending_on_startup();
             app.manage(AppState {
                 config_path,
                 settings: Mutex::new(loaded),
@@ -102,7 +112,9 @@ pub fn run() {
                 temp_dir,
                 next_id: AtomicU64::new(1),
                 kinds: Mutex::new(HashMap::new()),
+                updater: updater.clone(),
             });
+            update::Updater::spawn_checks(app.handle().clone(), updater);
 
             let shown = Arc::new(AtomicBool::new(false));
             let shown_by_load = shown.clone();

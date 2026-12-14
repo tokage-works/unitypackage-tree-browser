@@ -35,34 +35,34 @@ pub struct Outline {
 }
 
 /// 1つの文書（`--- !u!` から次の `---` の前まで）
-struct Doc<'a> {
-    id: i64,
-    stripped: bool,
-    type_name: &'a str,
-    lines: Vec<&'a str>,
+pub(crate) struct Doc<'a> {
+    pub(crate) id: i64,
+    pub(crate) stripped: bool,
+    pub(crate) type_name: &'a str,
+    pub(crate) lines: Vec<&'a str>,
 }
 
 impl<'a> Doc<'a> {
     /// いちばん上の段（字下げ2つ）の `key:` の行の番号と、`:` より後ろ
-    fn find(&self, key: &str) -> Option<(usize, &'a str)> {
+    pub(crate) fn find(&self, key: &str) -> Option<(usize, &'a str)> {
         self.lines.iter().enumerate().find_map(|(i, l)| {
             let v = l.strip_prefix("  ")?.strip_prefix(key)?.strip_prefix(':')?;
             Some((i, v.trim()))
         })
     }
 
-    fn field(&self, key: &str) -> Option<&'a str> {
+    pub(crate) fn field(&self, key: &str) -> Option<&'a str> {
         self.find(key).map(|(_, v)| v)
     }
 
     /// 文字列の値（引用符を外し、複数行にまたがるものもつなぐ）
-    fn string(&self, key: &str) -> Option<String> {
+    pub(crate) fn string(&self, key: &str) -> Option<String> {
         let (i, v) = self.find(key)?;
         Some(scalar(&self.lines, i, v))
     }
 
     /// `key:` の下に並ぶ `- ...` の中身
-    fn list(&self, key: &str) -> Vec<&'a str> {
+    pub(crate) fn list(&self, key: &str) -> Vec<&'a str> {
         let Some((i, _)) = self.find(key) else {
             return Vec::new();
         };
@@ -78,7 +78,7 @@ impl<'a> Doc<'a> {
     }
 
     /// どの段かを問わず、最初の `key:` の値（`m_Modification` の下の `m_TransformParent` など）
-    fn deep(&self, key: &str) -> Option<&'a str> {
+    pub(crate) fn deep(&self, key: &str) -> Option<&'a str> {
         self.lines.iter().find_map(|l| {
             l.trim_start()
                 .strip_prefix(key)?
@@ -87,13 +87,27 @@ impl<'a> Doc<'a> {
         })
     }
 
-    fn file_id(&self, key: &str) -> Option<i64> {
+    pub(crate) fn file_id(&self, key: &str) -> Option<i64> {
         self.field(key).and_then(file_id).filter(|&id| id != 0)
+    }
+
+    /// `{...}` の値。Unity が次の行へ折り返したものもつなぐ（`{fileID: 1, guid: ...,` ＋ `type: 3}`）
+    pub(crate) fn flow(&self, key: &str) -> Option<String> {
+        let (i, v) = self.find(key)?;
+        let mut out = v.to_owned();
+        for l in &self.lines[i + 1..] {
+            if !out.starts_with('{') || out.contains('}') {
+                break;
+            }
+            out.push(' ');
+            out.push_str(l.trim());
+        }
+        Some(out)
     }
 }
 
 /// `--- !u!` の区切りで文書に分ける
-fn documents(text: &str) -> Vec<Doc<'_>> {
+pub(crate) fn documents(text: &str) -> Vec<Doc<'_>> {
     let mut docs = Vec::new();
     let mut current: Option<Doc> = None;
     for line in text.lines() {
@@ -125,7 +139,7 @@ fn documents(text: &str) -> Vec<Doc<'_>> {
 }
 
 /// `{fileID: 123, guid: ..., type: 3}` の fileID
-fn file_id(s: &str) -> Option<i64> {
+pub(crate) fn file_id(s: &str) -> Option<i64> {
     let rest = s.split_once("fileID:")?.1.trim_start();
     let end = rest
         .find(|c: char| !(c.is_ascii_digit() || c == '-'))
@@ -134,7 +148,7 @@ fn file_id(s: &str) -> Option<i64> {
 }
 
 /// `{fileID: 123, guid: abc, type: 3}` の guid
-fn guid(s: &str) -> Option<&str> {
+pub(crate) fn guid(s: &str) -> Option<&str> {
     let rest = s.split_once("guid:")?.1.trim_start();
     let end = rest
         .find(|c: char| !c.is_ascii_hexdigit())
@@ -143,7 +157,7 @@ fn guid(s: &str) -> Option<&str> {
 }
 
 /// `lines[i]` から始まる値 `first` を文字列にする。引用符の中が次の行に続いていれば、つなぐ
-fn scalar(lines: &[&str], i: usize, first: &str) -> String {
+pub(crate) fn scalar(lines: &[&str], i: usize, first: &str) -> String {
     let mut raw = first.to_owned();
     if raw.starts_with('"') || raw.starts_with('\'') {
         for l in &lines[i + 1..] {

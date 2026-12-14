@@ -40,10 +40,13 @@ export const api = {
   /** 3D モデルは、中身をバイト列のまま（文字に直さずに）受け取る */
   preview: async (packageId: number, id: number): Promise<PreviewContent> => {
     const dto = await call<PreviewDto>("preview", { packageId, id });
+    if (dto.kind === "outline") return { ...dto, scene: { status: "idle" } };
     if (dto.kind !== "model") return dto;
     const data = await call<ArrayBuffer>("preview_model", { packageId, id });
     return { kind: "model", format: dto.format, data, stats: null };
   },
+  /** シーン・Prefab の 3D の組み立て（形の置き場所と、使う fbx・obj の中身をまとめたバイト列。src/ui/scene3d.ts が読む） */
+  previewScene: (packageId: number, id: number) => call<ArrayBuffer>("preview_scene", { packageId, id }),
   fileKinds: (exts: string[]) => call<FileKind[]>("file_kinds", { exts }),
   pickPackage: () => call<string | null>("pick_package"),
   pickDest: (current: string) => call<string | null>("pick_dest", { current }),

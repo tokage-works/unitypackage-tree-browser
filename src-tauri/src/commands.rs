@@ -728,6 +728,8 @@ pub enum PreviewDto {
         text: String,
         /// テキストを先頭で切った
         truncated: bool,
+        /// 3D で見せる形を持つものの数。0 なら 3D では見せない
+        shapes: usize,
     },
     /// 画面で描く 3D モデル（"fbx"・"obj"）。中身は preview_model で渡す
     Model { format: String },
@@ -812,19 +814,10 @@ pub fn preview(
         {
             return Ok(hit.2.clone());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(old) = lock(&state.preview_job).replace(cancel.clone()) {
-            old.store(true, Ordering::Relaxed);
-        }
+        let cancel = fresh_preview_job(&state);
         // GUID → パッケージの中のファイル名（シーン・Prefab の中のスクリプトの名前に使う）
-        let names: HashMap<&str, &str> = package
-            .tree
-            .nodes
-            .iter()
-            .filter(|n| n.kind == Kind::File)
-            .filter_map(|n| Some((package.assets[n.asset?].guid.as_str(), n.name.as_str())))
-            .collect();
-        let name_of = |g: &str| names.get(g).map(|n| (*n).to_owned());
+        let files = file_index(&package);
+        let name_of = |g: &str| files.get(g).map(|(n, _)| (*n).to_owned());
         let loaded = uptb_core::preview::load(
             &package.path,
             &asset.guid,
@@ -860,6 +853,7 @@ pub fn preview(
                 outline,
                 text,
                 truncated,
+                shapes,
             }) => {
                 let rows = outline
                     .rows
@@ -882,6 +876,7 @@ pub fn preview(
                         rows_truncated: outline.truncated,
                         text,
                         truncated,
+                        shapes,
                     },
                 ));
             }
@@ -920,6 +915,187 @@ pub fn preview(
     })
 }
 
+/// GUID → パッケージの中のファイル名と大きさ
+fn file_index(package: &Package) -> HashMap<&str, (&str, u64)> {
+    package
+        .tree
+        .nodes
+        .iter()
+        .filter(|n| n.kind == Kind::File)
+        .filter_map(|n| {
+            Some((
+                package.assets[n.asset?].guid.as_str(),
+                (n.name.as_str(), n.size),
+            ))
+        })
+        .collect()
+}
+
+/// 次のプレビューの依頼で中止する印を立て直す（読みかけのものは中止する）
+fn fresh_preview_job(state: &AppState) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(old) = lock(&state.preview_job).replace(cancel.clone()) {
+        old.store(true, Ordering::Relaxed);
+    }
+    cancel
+}
+
+/// 3D で組み立てたシーンの1つのオブジェクト（画面の src/ui/scene3d.ts が読む）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneNodeDto {
+    /// 親の番号。いちばん上は -1
+    parent: i64,
+    /// 親のモデルの中の、この名前のオブジェクトの下に付ける
+    bone: Option<String>,
+    /// Unity の座標での位置（3）・向き（四元数 4）・大きさ（3）
+    t: [f32; 10],
+    shape: Option<SceneShapeDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum SceneShapeDto {
+    Builtin {
+        name: &'static str,
+    },
+    Mesh {
+        asset: usize,
+        names: Vec<String>,
+    },
+    Model {
+        asset: usize,
+        hidden: Vec<String>,
+        overrides: Vec<SceneOverrideDto>,
+    },
+}
+
+#[derive(Serialize)]
+struct SceneOverrideDto {
+    name: String,
+    path: String,
+    value: f32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneAssetDto {
+    format: &'static str,
+    /// 見出しのあとの、中身の位置と長さ
+    offset: usize,
+    length: usize,
+    use_file_scale: bool,
+    global_scale: f32,
+}
+
+#[derive(Serialize)]
+struct SceneHeaderDto {
+    nodes: Vec<SceneNodeDto>,
+    assets: Vec<SceneAssetDto>,
+    missing: u32,
+}
+
+/// 組み立てたシーンを、画面へ渡す1つのバイト列にする。
+/// 見出し（JSON）の長さ（u32 リトルエンディアン）、見出し、モデルの中身を順に並べる
+fn encode_scene(scene: uptb_core::scene::Scene) -> Vec<u8> {
+    use uptb_core::scene::OutShape;
+    let mut offset = 0;
+    let assets = scene
+        .assets
+        .iter()
+        .map(|a| {
+            let dto = SceneAssetDto {
+                format: a.format,
+                offset,
+                length: a.bytes.len(),
+                use_file_scale: a.use_file_scale,
+                global_scale: a.global_scale,
+            };
+            offset += a.bytes.len();
+            dto
+        })
+        .collect();
+    let nodes = scene
+        .nodes
+        .into_iter()
+        .map(|n| {
+            let (p, r, s) = (n.local.position, n.local.rotation, n.local.scale);
+            SceneNodeDto {
+                parent: n.parent.map_or(-1, |p| p as i64),
+                bone: n.bone,
+                t: [p[0], p[1], p[2], r[0], r[1], r[2], r[3], s[0], s[1], s[2]],
+                shape: n.shape.map(|s| match s {
+                    OutShape::Builtin(name) => SceneShapeDto::Builtin { name },
+                    OutShape::Mesh { asset, names } => SceneShapeDto::Mesh { asset, names },
+                    OutShape::Model {
+                        asset,
+                        hidden,
+                        overrides,
+                    } => SceneShapeDto::Model {
+                        asset,
+                        hidden,
+                        overrides: overrides
+                            .into_iter()
+                            .map(|(name, path, value)| SceneOverrideDto { name, path, value })
+                            .collect(),
+                    },
+                }),
+            }
+        })
+        .collect();
+    let header = serde_json::to_vec(&SceneHeaderDto {
+        nodes,
+        assets,
+        missing: scene.missing,
+    })
+    .unwrap_or_default();
+    let mut out = Vec::with_capacity(4 + header.len() + offset);
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header);
+    for a in scene.assets {
+        out.extend_from_slice(&a.bytes);
+    }
+    out
+}
+
+/// シーン・Prefab を 3D で見せるために、形の置き場所と、使う fbx・obj の中身をまとめて渡す。
+/// プレビューと同じく、次の依頼が来たら読みかけのものは中止する
+#[tauri::command(async)]
+pub fn preview_scene(
+    state: State<'_, AppState>,
+    package_id: u64,
+    id: usize,
+) -> Result<tauri::ipc::Response, String> {
+    guard(|| {
+        let package = current(&state, package_id)?;
+        let node = package.tree.nodes.get(id).ok_or("項目が見つかりません")?;
+        let asset = node
+            .asset
+            .filter(|_| node.kind == Kind::File)
+            .map(|a| &package.assets[a])
+            .ok_or("項目が見つかりません")?;
+        if uptb_core::preview::plan(&node.name) != uptb_core::preview::Plan::Outline
+            || node.size > uptb_core::preview::OUTLINE_LIMIT
+        {
+            return Err("この種類のファイルは、3D で表示できません".into());
+        }
+        let cancel = fresh_preview_job(&state);
+        let files = file_index(&package);
+        let lookup = |g: &str| files.get(g).map(|(n, s)| ((*n).to_owned(), *s));
+        match uptb_core::scene::assemble(&package.path, &asset.guid, &lookup, &cancel) {
+            Ok(Some(scene)) if !scene.nodes.is_empty() => {
+                Ok(tauri::ipc::Response::new(encode_scene(scene)))
+            }
+            Ok(_) => Err("3D で表示できる形がありません".into()),
+            Err(uptb_core::Error::Cancelled) => Err("中止しました".into()),
+            Err(e) => {
+                log::failure("preview_scene", e.kind());
+                Err("読み込めませんでした".into())
+            }
+        }
+    })
+}
+
 /// 3D モデルの中身を、バイト列のまま画面へ渡す（preview が Model を返したあとに呼ばれる）。
 /// プレビューと同じく、次の依頼が来たら読みかけのものは中止する
 #[tauri::command(async)]
@@ -943,10 +1119,7 @@ pub fn preview_model(
         {
             return Err("この種類のファイルは、中を表示できません".into());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(old) = lock(&state.preview_job).replace(cancel.clone()) {
-            old.store(true, Ordering::Relaxed);
-        }
+        let cancel = fresh_preview_job(&state);
         match uptb_core::preview::read_model(&package.path, &asset.guid, &cancel) {
             Ok(Some(bytes)) => Ok(tauri::ipc::Response::new(bytes)),
             Ok(None) => Err("パッケージの中に見つかりませんでした".into()),

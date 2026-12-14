@@ -86,6 +86,12 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
         (e) => dispatch({ type: "previewFailed", id: effect.id, message: message(e) }),
       );
       return;
+    case "loadScene":
+      api.previewScene(effect.packageId, effect.id).then(
+        (data) => dispatch({ type: "previewSceneLoaded", id: effect.id, data }),
+        (e) => dispatch({ type: "previewSceneFailed", id: effect.id, message: message(e) }),
+      );
+      return;
     case "pickPackage":
       api.pickPackage().then(
         (path) => dispatch({ type: "packagePicked", path }),

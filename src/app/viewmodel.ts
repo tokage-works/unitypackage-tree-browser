@@ -3,7 +3,7 @@
 import { listIds, type SortKey, typeName } from "./listing";
 import { isBusy, type Menu, type Modal, type Notice, type PreviewMode, type State } from "./machine";
 import { ancestry, displayPath, folderChildren, kindKey, type Pkg, ROOT, visibleTree } from "./pkg";
-import type { BuildInfo, ModelFormat, OutlineRow } from "./types";
+import type { BuildInfo, ModelFormat, ModelStats, OutlineRow, ScenePreview } from "./types";
 
 export function formatSize(bytes: number): string {
   // エクスプローラーと同じく KB で切り上げる
@@ -132,19 +132,28 @@ export type PreviewBody =
   | { kind: "loading"; name: string }
   | { kind: "image"; name: string; url: string; caption: string }
   | { kind: "text"; name: string; text: string; note: string | null }
-  /** シーン・Prefab。構成（rows）とテキストを、mode で切り替えて見せる */
+  /** シーン・Prefab。3D（view3d）・構成（rows）・テキストを、mode で切り替えて見せる */
   | {
       kind: "outline";
       name: string;
+      /** 切り替えのボタン（形を持つものが無ければ 3D は出さない） */
+      modes: { mode: PreviewMode; label: string }[];
       mode: PreviewMode;
       rows: OutlineRowView[];
       note: string;
       text: string;
       textNote: string | null;
+      view3d: View3d;
     }
   /** 3D モデル。id が変わったら描き直す */
   | { kind: "model"; name: string; id: number; format: ModelFormat; data: ArrayBuffer; caption: string; hint: string }
   | { kind: "message"; name: string; text: string };
+
+/** シーン・Prefab の 3D。ready は id が変わったら描き直す */
+export type View3d =
+  | { kind: "loading" }
+  | { kind: "ready"; id: number; data: ArrayBuffer; caption: string; hint: string }
+  | { kind: "failed"; text: string };
 
 export type OutlineRowView = {
   depth: number;
@@ -157,6 +166,32 @@ export type OutlineRowView = {
 };
 
 const TEXT_NOTE = "先頭の 512 KB だけを表示しています";
+const MODEL_HINT = "ドラッグで回す · ホイールで寄る · 右ドラッグで動かす · ダブルクリックで戻す（色とテクスチャは出しません）";
+
+function statsCaption(s: ModelStats | null, empty: string): string {
+  if (!s) return "描いています…";
+  const parts = [s.triangles === 0 ? empty : `メッシュ ${s.meshes.toLocaleString()} 個 · 三角形 ${s.triangles.toLocaleString()}`];
+  if (s.missing > 0) parts.push(`パッケージに無いなどで出せなかったもの ${s.missing.toLocaleString()} 個`);
+  return parts.join(" · ");
+}
+
+function view3d(scene: ScenePreview, id: number): View3d {
+  switch (scene.status) {
+    case "idle":
+    case "loading":
+      return { kind: "loading" };
+    case "failed":
+      return { kind: "failed", text: scene.text };
+    case "ready":
+      return {
+        kind: "ready",
+        id,
+        data: scene.data,
+        caption: statsCaption(scene.stats, "表示できる形がありませんでした"),
+        hint: MODEL_HINT,
+      };
+  }
+}
 
 function outlineRow(r: OutlineRow): OutlineRowView {
   const parts = r.prefab ? [`Prefab：${r.source ?? "パッケージにありません"}`, ...r.components] : r.components;
@@ -211,35 +246,38 @@ function previewBody(state: State, pkg: Pkg): PreviewBody {
     }
     case "text":
       return { kind: "text", name, text: c.text, note: c.truncated ? TEXT_NOTE : null };
-    case "outline":
+    case "outline": {
+      // 形を持つものが無ければ 3D は出さず、構成を見せる
+      const can3d = c.shapes > 0;
+      const modes: { mode: PreviewMode; label: string }[] = [
+        ...(can3d ? [{ mode: "3d" as const, label: "3D" }] : []),
+        { mode: "outline", label: "構成" },
+        { mode: "text", label: "テキスト" },
+      ];
       return {
         kind: "outline",
         name,
-        mode: state.previewMode,
+        modes,
+        mode: state.previewMode === "3d" && !can3d ? "outline" : state.previewMode,
         rows: c.rows.map(outlineRow),
         note: c.rowsTruncated
           ? `先頭の ${c.rows.length} 個だけを表示しています`
           : `${c.rows.length} 個のオブジェクト`,
         text: c.text,
         textNote: c.truncated ? TEXT_NOTE : null,
+        view3d: view3d(c.scene, p.id),
       };
-    case "model": {
-      const s = c.stats;
-      const caption = !s
-        ? "描いています…"
-        : s.triangles === 0
-          ? "形がありません（アニメーションだけのファイルかもしれません）"
-          : `メッシュ ${s.meshes.toLocaleString()} 個 · 三角形 ${s.triangles.toLocaleString()}`;
+    }
+    case "model":
       return {
         kind: "model",
         name,
         id: p.id,
         format: c.format,
         data: c.data,
-        caption,
-        hint: "ドラッグで回す · ホイールで寄る · 右ドラッグで動かす · ダブルクリックで戻す（色とテクスチャは出しません）",
+        caption: statsCaption(c.stats, "形がありません（アニメーションだけのファイルかもしれません）"),
+        hint: MODEL_HINT,
       };
-    }
     case "message":
       return { kind: "message", name, text: c.text };
   }

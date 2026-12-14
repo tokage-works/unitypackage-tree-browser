@@ -161,22 +161,39 @@ try {
   await dispatch({ type: "rowClicked", id: png, ctrl: false, shift: false });
   s = await until((s) => s.preview?.id === png && s.preview.status === "done");
   check(s.preview.content.kind === "image" && s.preview.content.url.startsWith("data:image/png;base64,"), "プレビュー：png は画像で出す");
-  // Prefab は構成を出す（日本語の名前、スクリプトの名前）。テキストにも切り替えられる
+  // Prefab は構成を出す（日本語の名前、スクリプトの名前）。テキストと 3D にも切り替えられる
   const chair = s.pkg.children[lastFolder].find((i) => s.pkg.nodes[i].name === "Chair.prefab");
   await dispatch({ type: "rowClicked", id: chair, ctrl: false, shift: false });
   s = await until((s) => s.preview?.id === chair && s.preview.status === "done");
   const outlineRows = s.preview.content.rows ?? [];
   check(
-    s.preview.content.kind === "outline" && outlineRows.map((r) => `${r.depth}:${r.name}`).join(",") === "0:Chair,1:座面",
+    s.preview.content.kind === "outline" && outlineRows.map((r) => `${r.depth}:${r.name}`).join(",") === "0:Chair,1:座面,1:Back",
     `プレビュー：Prefab の構成（${outlineRows.map((r) => r.name).join(",")}）`,
   );
-  check(JSON.stringify(outlineRows[1]?.components) === '["Spinner"]', `プレビュー：スクリプトの名前（${JSON.stringify(outlineRows[1]?.components)}）`);
+  check(
+    JSON.stringify(outlineRows[1]?.components) === '["MeshFilter","MeshRenderer","Spinner"]',
+    `プレビュー：スクリプトの名前（${JSON.stringify(outlineRows[1]?.components)}）`,
+  );
   await sleep(100);
   check((await text(".outline")).includes("座面"), "プレビュー：構成を欄に出す");
   await page.shot(join(outDir, "9-outline.png"));
   await page.run("[...document.querySelectorAll('.preview__mode')].find((b) => b.textContent === 'テキスト').click()");
   await sleep(100);
   check((await text(".preview__text")).includes("m_Component"), "プレビュー：テキストに切り替える");
+  // 3D：座面（Unity の Cube）と背もたれ（Cube.fbx を置いたもの）を組み立てて描く
+  await page.run("[...document.querySelectorAll('.preview__mode')].find((b) => b.textContent === '3D').click()");
+  s = await until((s) => {
+    const scene = s.preview?.content?.scene;
+    return scene?.status === "failed" || (scene?.status === "ready" && scene.stats);
+  });
+  const scene = s.preview.content.scene;
+  check(
+    scene.status === "ready" && scene.stats.meshes === 2 && scene.stats.triangles === 24 && scene.stats.missing === 0,
+    `プレビュー：Prefab を 3D で組み立てる（${scene.status === "ready" ? JSON.stringify(scene.stats) : scene.text}）`,
+  );
+  check(await page.run("!!document.querySelector('.model canvas')"), "プレビュー：Prefab の canvas");
+  await sleep(200);
+  await page.shot(join(outDir, "11-prefab-3d.png"));
   await dispatch({ type: "previewModeChanged", mode: "outline" });
 
   // 3D モデル：obj と fbx（テキスト形式）の立方体を描く。三角形は 6 面 × 2

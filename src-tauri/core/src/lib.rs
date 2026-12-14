@@ -15,6 +15,7 @@ pub mod outline;
 pub mod preview;
 pub mod reader;
 pub mod sanitize;
+pub mod scene;
 pub mod tree;
 
 pub use error::Error;

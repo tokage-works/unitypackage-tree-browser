@@ -1,16 +1,39 @@
 import { lazy, Suspense } from "react";
-import type { Event, PreviewMode } from "../app/machine";
+import type { Event } from "../app/machine";
 import type { ViewModel } from "../app/viewmodel";
+import type { ModelSource } from "./ModelView";
 
-// three.js は大きいので、3D モデルを初めて選んだときに読み込む
+// three.js は大きいので、3D を初めて見せるときに読み込む
 const ModelView = lazy(() => import("./ModelView"));
 
-const MODES: { mode: PreviewMode; label: string }[] = [
-  { mode: "outline", label: "構成" },
-  { mode: "text", label: "テキスト" },
-];
+/** 3D の欄（描く所と、その下の説明） */
+function Model3d({
+  id,
+  format,
+  data,
+  caption,
+  hint,
+  onEvent,
+}: {
+  id: number;
+  format: ModelSource;
+  data: ArrayBuffer;
+  caption: string;
+  hint: string;
+  onEvent: (e: Event) => void;
+}) {
+  return (
+    <>
+      <Suspense fallback={<div className="preview__hint">読み込んでいます…</div>}>
+        <ModelView key={id} id={id} format={format} data={data} onEvent={onEvent} />
+      </Suspense>
+      <div className="preview__caption">{caption}</div>
+      <div className="preview__caption preview__help">{hint}</div>
+    </>
+  );
+}
 
-/** 右のプレビューの欄。選んだファイルの中身（画像・テキスト・シーンや Prefab の構成）か、案内を出す */
+/** 右のプレビューの欄。選んだファイルの中身（画像・テキスト・3D・シーンや Prefab の構成）か、案内を出す */
 export function PreviewPane({
   props,
   onEvent,
@@ -44,18 +67,12 @@ export function PreviewPane({
             </>
           )}
           {b.kind === "model" && (
-            <>
-              <Suspense fallback={<div className="preview__hint">読み込んでいます…</div>}>
-                <ModelView key={b.id} id={b.id} format={b.format} data={b.data} onEvent={onEvent} />
-              </Suspense>
-              <div className="preview__caption">{b.caption}</div>
-              <div className="preview__caption preview__help">{b.hint}</div>
-            </>
+            <Model3d id={b.id} format={b.format} data={b.data} caption={b.caption} hint={b.hint} onEvent={onEvent} />
           )}
           {b.kind === "outline" && (
             <>
               <div className="preview__modes" role="group">
-                {MODES.map((m) => (
+                {b.modes.map((m) => (
                   <button
                     key={m.mode}
                     type="button"
@@ -67,7 +84,22 @@ export function PreviewPane({
                   </button>
                 ))}
               </div>
-              {b.mode === "outline" ? (
+              {b.mode === "3d" ? (
+                b.view3d.kind === "ready" ? (
+                  <Model3d
+                    id={b.view3d.id}
+                    format="scene"
+                    data={b.view3d.data}
+                    caption={b.view3d.caption}
+                    hint={b.view3d.hint}
+                    onEvent={onEvent}
+                  />
+                ) : (
+                  <div className="preview__hint">
+                    {b.view3d.kind === "failed" ? b.view3d.text : "使っているモデルを読み込んでいます…"}
+                  </div>
+                )
+              ) : b.mode === "outline" ? (
                 <>
                   <div className="preview__caption">{b.note}</div>
                   <div className="outline">

@@ -80,7 +80,8 @@ fn main() {
         format!("{guid}/pathname"),
         format!("Assets/Sample/Folder{:02}/readme.txt", folders - 1).as_bytes(),
     );
-    // 構成の確認に使う Prefab と、その中で使うスクリプト
+    // 構成と 3D の確認に使う Prefab と、その中で使うスクリプト。
+    // 座面は Unity の Cube、背もたれは Cube.fbx を置いたもの（fbx は cm 単位の 2 cm の立方体なので 50 倍にする）
     let script = "0000000000000000000000000000cafe";
     add(
         &mut b,
@@ -92,13 +93,33 @@ fn main() {
         format!("{script}/pathname"),
         format!("Assets/Sample/Folder{:02}/Spinner.cs", folders - 1).as_bytes(),
     );
+    let fbx = "0000000000000000000000000000c0b2";
+    let back: String = [
+        ("919132149155446097", "m_Name", "Back"),
+        ("-8679921383154817045", "m_LocalPosition.y", "1"),
+        ("-8679921383154817045", "m_LocalPosition.z", "-0.45"),
+        ("-8679921383154817045", "m_LocalScale.x", "50"),
+        ("-8679921383154817045", "m_LocalScale.y", "50"),
+        ("-8679921383154817045", "m_LocalScale.z", "5"),
+    ]
+    .iter()
+    .map(|(target, path, value)| {
+        format!(
+            "    - target: {{fileID: {target}, guid: {fbx}, type: 3}}\n      propertyPath: {path}\n      value: {value}\n      objectReference: {{fileID: 0}}\n"
+        )
+    })
+    .collect();
     let prefab = format!(
         "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n\
          --- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {{fileID: 4}}\n  m_Name: Chair\n  m_IsActive: 1\n\
-         --- !u!4 &4\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Children:\n  - {{fileID: 5}}\n  m_Father: {{fileID: 0}}\n\
-         --- !u!1 &2\nGameObject:\n  m_Component:\n  - component: {{fileID: 5}}\n  - component: {{fileID: 114}}\n  m_Name: \"\\u5EA7\\u9762\"\n  m_IsActive: 1\n\
-         --- !u!4 &5\nTransform:\n  m_GameObject: {{fileID: 2}}\n  m_Children: []\n  m_Father: {{fileID: 4}}\n\
-         --- !u!114 &114\nMonoBehaviour:\n  m_GameObject: {{fileID: 2}}\n  m_Script: {{fileID: 11500000, guid: {script}, type: 3}}\n"
+         --- !u!4 &4\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Children:\n  - {{fileID: 5}}\n  - {{fileID: 7}}\n  m_Father: {{fileID: 0}}\n\
+         --- !u!1 &2\nGameObject:\n  m_Component:\n  - component: {{fileID: 5}}\n  - component: {{fileID: 33}}\n  - component: {{fileID: 23}}\n  - component: {{fileID: 114}}\n  m_Name: \"\\u5EA7\\u9762\"\n  m_IsActive: 1\n\
+         --- !u!4 &5\nTransform:\n  m_GameObject: {{fileID: 2}}\n  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}\n  m_LocalPosition: {{x: 0, y: 0.5, z: 0}}\n  m_LocalScale: {{x: 1, y: 0.1, z: 1}}\n  m_Children: []\n  m_Father: {{fileID: 4}}\n\
+         --- !u!33 &33\nMeshFilter:\n  m_GameObject: {{fileID: 2}}\n  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n\
+         --- !u!23 &23\nMeshRenderer:\n  m_GameObject: {{fileID: 2}}\n  m_Enabled: 1\n\
+         --- !u!114 &114\nMonoBehaviour:\n  m_GameObject: {{fileID: 2}}\n  m_Script: {{fileID: 11500000, guid: {script}, type: 3}}\n\
+         --- !u!1001 &100\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 4}}\n    m_Modifications:\n{back}    m_RemovedComponents: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {fbx}, type: 3}}\n\
+         --- !u!4 &7 stripped\nTransform:\n  m_CorrespondingSourceObject: {{fileID: -8679921383154817045, guid: {fbx},\n    type: 3}}\n  m_PrefabInstance: {{fileID: 100}}\n"
     );
     let guid = "0000000000000000000000000000c4a1";
     add(&mut b, format!("{guid}/asset"), prefab.as_bytes());

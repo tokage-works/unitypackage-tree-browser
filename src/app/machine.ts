@@ -90,7 +90,7 @@ export interface State {
   preview: { id: number; status: "waiting" | "loading" | "done"; content: PreviewContent | null } | null;
   /** プレビューの欄の幅 */
   previewWidth: number;
-  /** シーン・Prefab を、構成とテキストのどちらで見せるか */
+  /** シーン・Prefab を、3D・構成・テキストのどれで見せるか */
   previewMode: PreviewMode;
   /** ファイルがウィンドウの上にドラッグされている */
   dragOver: boolean;
@@ -105,8 +105,8 @@ export interface State {
   updating: boolean;
 }
 
-/** シーン・Prefab を、構成とテキストのどちらで見せるか */
-export type PreviewMode = "outline" | "text";
+/** シーン・Prefab を、3D・構成・テキストのどれで見せるか */
+export type PreviewMode = "3d" | "outline" | "text";
 
 /** 左のツリーのキー操作 */
 export type TreeKey = "up" | "down" | "left" | "right" | "home" | "end" | "pageUp" | "pageDown";
@@ -135,6 +135,9 @@ export type Event =
   | { type: "previewTimerFired"; id: number }
   | { type: "previewLoaded"; id: number; content: PreviewContent }
   | { type: "previewFailed"; id: number; message: string }
+  /** シーン・Prefab の 3D の組み立てを読んだ */
+  | { type: "previewSceneLoaded"; id: number; data: ArrayBuffer }
+  | { type: "previewSceneFailed"; id: number; message: string }
   | { type: "packagePicked"; path: string | null }
   | { type: "destPicked"; path: string | null }
   | { type: "commandFailed"; message: string }
@@ -163,9 +166,9 @@ export type Event =
   | { type: "treeKey"; key: TreeKey; page: number }
   | { type: "previewResized"; width: number }
   | { type: "previewModeChanged"; mode: PreviewMode }
-  /** 3D モデルを描き終えた */
+  /** 3D モデル・シーンを描き終えた */
   | { type: "previewModelReady"; id: number; stats: ModelStats }
-  /** 3D モデルを描けなかった（読み込めない形式など） */
+  /** 3D モデル・シーンを描けなかった（読み込めない形式など） */
   | { type: "previewModelFailed"; id: number }
   | { type: "rowClicked"; id: number; ctrl: boolean; shift: boolean }
   | { type: "rowDoubleClicked"; id: number }
@@ -199,6 +202,8 @@ export type Effect =
   /** ms ミリ秒後に previewTimerFired を返す */
   | { type: "previewTimer"; id: number; ms: number }
   | { type: "loadPreview"; packageId: number; id: number }
+  /** シーン・Prefab の 3D の組み立てを読む */
+  | { type: "loadScene"; packageId: number; id: number }
   | { type: "pickPackage" }
   | { type: "pickDest"; current: string }
   | { type: "saveSettings"; settings: Settings }
@@ -344,6 +349,20 @@ function select(state: State, selection: number[], anchor: number | null, focus:
     effects: [{ type: "previewTimer", id: target, ms: PREVIEW_DELAY }],
   };
 }
+
+/** 3D で見せるときに、シーン・Prefab の組み立てをまだ読んでいなければ読み始める */
+function loadSceneIfShown(state: State): Result {
+  const p = state.preview;
+  const c = p?.content;
+  if (!state.pkg || !p || state.previewMode !== "3d" || c?.kind !== "outline") return same(state);
+  if (c.shapes === 0 || c.scene.status !== "idle") return same(state);
+  return {
+    state: { ...state, preview: { ...p, content: { ...c, scene: { status: "loading" } } } },
+    effects: [{ type: "loadScene", packageId: state.pkg.id, id: p.id }],
+  };
+}
+
+const MODEL_FAILED = "モデルを読み込めませんでした（古い形式の FBX か、壊れている可能性があります）";
 
 function range(ids: number[], from: number, to: number): number[] {
   const a = ids.indexOf(from);
@@ -609,7 +628,7 @@ export function transition(state: State, event: Event): Result {
     }
     case "previewLoaded":
       if (state.preview?.id !== event.id) return same(state);
-      return same({ ...state, preview: { id: event.id, status: "done", content: event.content } });
+      return loadSceneIfShown({ ...state, preview: { id: event.id, status: "done", content: event.content } });
     case "previewFailed":
       // 選び直して中止されたものは、もう見ていない（id が違う）ので捨てる
       if (state.preview?.id !== event.id) return same(state);
@@ -721,19 +740,41 @@ export function transition(state: State, event: Event): Result {
       return onTreeKey(state, event.key, event.page);
     case "previewResized":
       return same({ ...state, previewWidth: Math.round(Math.min(1000, Math.max(180, event.width))) });
+    case "previewSceneLoaded": {
+      const p = state.preview;
+      const c = p?.content;
+      if (p?.id !== event.id || c?.kind !== "outline" || c.scene.status !== "loading") return same(state);
+      return same({ ...state, preview: { ...p, content: { ...c, scene: { status: "ready", data: event.data, stats: null } } } });
+    }
+    case "previewSceneFailed": {
+      const p = state.preview;
+      const c = p?.content;
+      // 選び直して中止されたものは、もう見ていない（id が違う）ので捨てる
+      if (p?.id !== event.id || c?.kind !== "outline" || c.scene.status !== "loading") return same(state);
+      return same({ ...state, preview: { ...p, content: { ...c, scene: { status: "failed", text: event.message } } } });
+    }
     case "previewModelReady": {
       const p = state.preview;
-      if (p?.id !== event.id || p.content?.kind !== "model") return same(state);
-      return same({ ...state, preview: { ...p, content: { ...p.content, stats: event.stats } } });
+      const c = p?.content;
+      if (p?.id !== event.id) return same(state);
+      if (c?.kind === "model") return same({ ...state, preview: { ...p, content: { ...c, stats: event.stats } } });
+      if (c?.kind === "outline" && c.scene.status === "ready") {
+        return same({ ...state, preview: { ...p, content: { ...c, scene: { ...c.scene, stats: event.stats } } } });
+      }
+      return same(state);
     }
     case "previewModelFailed": {
       const p = state.preview;
-      if (p?.id !== event.id || p.content?.kind !== "model") return same(state);
-      const text = "モデルを読み込めませんでした（古い形式の FBX か、壊れている可能性があります）";
-      return same({ ...state, preview: { ...p, content: { kind: "message", text } } });
+      const c = p?.content;
+      if (p?.id !== event.id) return same(state);
+      if (c?.kind === "model") return same({ ...state, preview: { ...p, content: { kind: "message", text: MODEL_FAILED } } });
+      if (c?.kind === "outline" && c.scene.status === "ready") {
+        return same({ ...state, preview: { ...p, content: { ...c, scene: { status: "failed", text: MODEL_FAILED } } } });
+      }
+      return same(state);
     }
     case "previewModeChanged":
-      return same({ ...state, previewMode: event.mode });
+      return loadSceneIfShown({ ...state, previewMode: event.mode });
 
     case "rowClicked": {
       const { id, ctrl, shift } = event;

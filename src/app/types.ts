@@ -117,8 +117,8 @@ export type PreviewContent =
       unity: boolean;
     }
   | { kind: "text"; text: string; truncated: boolean }
-  /** シーン・Prefab の構成と、テキスト */
-  | { kind: "outline"; rows: OutlineRow[]; rowsTruncated: boolean; text: string; truncated: boolean }
+  /** シーン・Prefab の構成と、テキスト。scene は 3D の組み立て（画面が別に読む） */
+  | (OutlineDto & { scene: ScenePreview })
   /** 3D モデル。data はファイルの中身。stats は画面が描いたあとに分かる */
   | { kind: "model"; format: ModelFormat; data: ArrayBuffer; stats: ModelStats | null }
   /** 見せられないときの理由 */
@@ -126,12 +126,33 @@ export type PreviewContent =
 
 export type ModelFormat = "fbx" | "obj";
 
-/** 描いた 3D モデルの、メッシュと三角形の数 */
-export type ModelStats = { meshes: number; triangles: number };
+/** 描いた 3D の、メッシュと三角形の数。missing は、パッケージに無いなどで出せなかった形の数 */
+export type ModelStats = { meshes: number; triangles: number; missing: number };
+
+/** シーン・Prefab の構成（Rust の preview が返すもの）。shapes は 3D で見せる形を持つものの数 */
+export type OutlineDto = {
+  kind: "outline";
+  rows: OutlineRow[];
+  rowsTruncated: boolean;
+  text: string;
+  truncated: boolean;
+  shapes: number;
+};
+
+/**
+ * シーン・Prefab の 3D の組み立て。
+ * idle：まだ読んでいない、loading：読んでいる、ready：読めた（stats は描いたあとに分かる）、failed：読めなかった
+ */
+export type ScenePreview =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; data: ArrayBuffer; stats: ModelStats | null }
+  | { status: "failed"; text: string };
 
 /** Rust の preview が返すもの。3D モデルは種類だけを返し、中身は preview_model で別に受け取る */
 export type PreviewDto =
-  | Exclude<PreviewContent, { kind: "model" }>
+  | Exclude<PreviewContent, { kind: "model" } | { kind: "outline" }>
+  | OutlineDto
   | { kind: "model"; format: ModelFormat };
 
 /** シーン・Prefab の構成の1行（GameObject か、入れ子の Prefab） */

@@ -422,6 +422,7 @@ fn プレビューのために1つだけ読む() {
         outline,
         text,
         truncated,
+        shapes,
     } = preview::load(&pkg, "pppp", "Chair.prefab", size, &no, &name_of).unwrap()
     else {
         panic!("構成になっていない");
@@ -431,4 +432,56 @@ fn プレビューのために1つだけ読む() {
     assert_eq!(outline.rows.len(), 1);
     assert_eq!(outline.rows[0].name, "Chair");
     assert_eq!(outline.rows[0].components, ["Spin"]);
+    // 形を持つものが無いので、3D では見せない
+    assert_eq!(shapes, 0);
+}
+
+#[test]
+fn prefab_を_3d_用に組み立てる() {
+    use uptb_core::preview::{self, Content};
+    use uptb_core::scene::{self, OutShape};
+    // Unity の Cube を持つ GameObject と、body.fbx を置いたもの（根元を y 2 へ）
+    let prefab = "--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 4}\n  - component: {fileID: 33}\n  - component: {fileID: 23}\n  m_Name: Box\n  m_IsActive: 1\n--- !u!4 &4\nTransform:\n  m_GameObject: {fileID: 1}\n  m_LocalPosition: {x: 1, y: 0, z: 0}\n  m_Father: {fileID: 0}\n--- !u!33 &33\nMeshFilter:\n  m_GameObject: {fileID: 1}\n  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}\n--- !u!23 &23\nMeshRenderer:\n  m_GameObject: {fileID: 1}\n  m_Enabled: 1\n--- !u!1001 &9\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 4}\n    m_Modifications:\n    - target: {fileID: -8679921383154817045, guid: cccc, type: 3}\n      propertyPath: m_LocalPosition.y\n      value: 2\n      objectReference: {fileID: 0}\n    m_RemovedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: cccc, type: 3}\n";
+    let w = Work::new("scene");
+    let mut specs = sample();
+    specs.push(f("pppp", "Assets/Box.prefab", prefab.as_bytes()));
+    let pkg = w.package(&specs);
+    let lookup = |g: &str| match g {
+        "cccc" => Some(("body.fbx".to_owned(), 3)),
+        "pppp" => Some(("Box.prefab".to_owned(), prefab.len() as u64)),
+        _ => None,
+    };
+    let no = AtomicBool::new(false);
+    let s = scene::assemble(&pkg, "pppp", &lookup, &no)
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.nodes.len(), 2);
+    assert_eq!(s.nodes[0].shape, Some(OutShape::Builtin("cube")));
+    assert_eq!(s.nodes[0].local.position, [1.0, 0.0, 0.0]);
+    assert_eq!(s.nodes[1].parent, Some(0));
+    assert_eq!(s.nodes[1].local.position, [0.0, 2.0, 0.0]);
+    assert!(matches!(
+        s.nodes[1].shape,
+        Some(OutShape::Model { asset: 0, .. })
+    ));
+    assert_eq!(s.assets[0].bytes, b"FBX");
+    assert_eq!(s.assets[0].format, "fbx");
+    // 構成のプレビューは、形の数を返す（3D の切り替えを出すため）
+    let Content::Outline { shapes, .. } = preview::load(
+        &pkg,
+        "pppp",
+        "Box.prefab",
+        prefab.len() as u64,
+        &no,
+        &|_| None,
+    )
+    .unwrap() else {
+        panic!("構成になっていない");
+    };
+    assert_eq!(shapes, 2);
+    // 中止できる
+    assert!(matches!(
+        scene::assemble(&pkg, "pppp", &lookup, &AtomicBool::new(true)),
+        Err(Error::Cancelled)
+    ));
 }

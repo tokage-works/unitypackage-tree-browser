@@ -7,6 +7,7 @@
 //! - 3D モデル（fbx・obj）：ここでは読まず、画面が描くときに [`read_model`] で中身を渡す
 //! - 音声・動画など、テキストでないと分かっているものは読まない
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::error::{Error, Result};
 use crate::outline::{self, Outline};
 use crate::reader::{self, Part, map_read_error, split_member};
+use crate::scene::{self, Parts};
 
 /// そのまま見せる画像の大きさの上限
 pub const IMAGE_LIMIT: u64 = 32 * 1024 * 1024;
@@ -25,6 +27,8 @@ pub const TEXT_LIMIT: u64 = 512 * 1024;
 pub const OUTLINE_LIMIT: u64 = 32 * 1024 * 1024;
 /// 画面で描く 3D モデルの大きさの上限
 pub const MODEL_LIMIT: u64 = 64 * 1024 * 1024;
+/// まとめて読むときの .meta の大きさの上限
+const META_LIMIT: u64 = 4 * 1024 * 1024;
 /// 変換した画像の長い辺の上限（超えたら縮める）
 const MAX_SIDE: u32 = 2048;
 
@@ -150,6 +154,8 @@ pub enum Content {
         text: String,
         /// テキストを先頭で切った
         truncated: bool,
+        /// 3D で見せる形を持つものの数（[`scene::shapes`]）。0 なら 3D では見せない
+        shapes: usize,
     },
     /// 画面で描く 3D モデル。中身は [`read_model`] で読む
     Model { format: &'static str },
@@ -198,6 +204,54 @@ pub fn read_asset(
     Ok(None)
 }
 
+/// `wants`（GUID → 中身を読む上限）のファイルと .meta を、1回通して読む。上限を超えるものは読まない
+pub fn read_parts(
+    package: &Path,
+    wants: &HashMap<String, u64>,
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, Parts>> {
+    let mut out: HashMap<String, Parts> = HashMap::new();
+    if wants.is_empty() {
+        return Ok(out);
+    }
+    let reader::Opened { mut archive, .. } = reader::open(package)?;
+    for entry in archive.entries().map_err(map_read_error)? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let entry = entry.map_err(map_read_error)?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let Some((g, part)) = split_member(&entry.path_bytes()) else {
+            continue;
+        };
+        let Some(&limit) = wants.get(&g) else {
+            continue;
+        };
+        let limit = match part {
+            Part::Asset => limit,
+            Part::Meta => META_LIMIT,
+            _ => continue,
+        };
+        if entry.size() > limit {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        entry
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(map_read_error)?;
+        let p = out.entry(g).or_default();
+        if part == Part::Asset {
+            p.asset = Some(bytes);
+        } else {
+            p.meta = Some(bytes);
+        }
+    }
+    Ok(out)
+}
+
 /// パッケージ `package` の中の `guid` のファイル（名前 `name`、大きさ `size`）を、プレビュー向けに読む。
 /// `name_of` は、GUID からパッケージの中のファイル名を引く（シーン・Prefab の中のスクリプトの名前に使う）
 pub fn load(
@@ -218,12 +272,14 @@ pub fn load(
             };
             drop(bytes);
             let outline = outline::outline(&text, name_of);
+            let shapes = scene::shapes(&text);
             let (text, truncated) = head(text, TEXT_LIMIT as usize);
             Ok(match outline {
                 Some(outline) => Content::Outline {
                     outline,
                     text,
                     truncated,
+                    shapes,
                 },
                 None => Content::Text { text, truncated },
             })

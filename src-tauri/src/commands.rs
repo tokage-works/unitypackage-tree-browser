@@ -25,7 +25,6 @@ use crate::update::Updater;
 use crate::{log, win};
 
 pub const EVENT_PROGRESS: &str = "job-progress";
-pub const EVENT_OPEN_PATH: &str = "open-path";
 
 /// 開いているパッケージ
 pub struct Package {
@@ -364,6 +363,9 @@ pub struct ExtractRequest {
     ids: Vec<usize>,
     dest: String,
     include_meta: bool,
+    /// 展開先の下にパッケージ名のフォルダを作り、その中へ展開する
+    #[serde(default)]
+    package_folder: bool,
     on_conflict: OnConflict,
 }
 
@@ -395,6 +397,11 @@ pub fn extract(
             return Err("展開先は C:\\ から始まる形のフォルダで指定してください".into());
         }
         let package = current(&state, request.package_id)?;
+        let dest = if request.package_folder {
+            dest.join(package_folder_name(&package.path))
+        } else {
+            dest
+        };
         let items = extract::plan(&package.tree, request.base, &request.ids);
         if items.is_empty() {
             return Err("展開するものを選んでください".into());
@@ -463,11 +470,25 @@ fn fresh_temp(state: &AppState, kind: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// パッケージ名のフォルダの名前。ファイル名から拡張子を除き、Windows で使えない文字を置き換える
+pub fn package_folder_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    match uptb_core::sanitize::components(&stem) {
+        Some(parts) if parts.len() == 1 => parts.into_iter().next().unwrap_or_default(),
+        _ => "package".into(),
+    }
+}
+
 /// 一時フォルダへ書き出すもの
 struct Pick<'a> {
     base: usize,
     ids: &'a [usize],
     include_meta: bool,
+    /// パッケージ名のフォルダを作り、その中へ書き出す（そのフォルダを一番上の項目として返す）
+    package_folder: bool,
     /// 一時フォルダの種類（drag・open）。ログの名前にも使う
     kind: &'static str,
 }
@@ -484,6 +505,7 @@ fn extract_to_temp(
         base,
         ids,
         include_meta,
+        package_folder,
         kind,
     } = pick;
     let items = extract::plan(&package.tree, base, ids);
@@ -491,6 +513,11 @@ fn extract_to_temp(
         return Err("展開するものを選んでください".into());
     }
     let dir = fresh_temp(state, kind)?;
+    let out = if package_folder {
+        dir.join(package_folder_name(&package.path))
+    } else {
+        dir.clone()
+    };
     let options = Options {
         include_meta,
         overwrite: true,
@@ -500,7 +527,7 @@ fn extract_to_temp(
         &package.path,
         &package.assets,
         &items,
-        &dir,
+        &out,
         options,
         &job.cancel,
         &mut |p| {
@@ -519,6 +546,9 @@ fn extract_to_temp(
         log::failure(kind, e.kind());
         extract_message(&e)
     })?;
+    if package_folder {
+        return Ok((dir, vec![out]));
+    }
     // 一番上の項目（選んだものそのもの）。.meta を出したなら、それも並べる
     let mut tops = Vec::new();
     for item in items.iter().filter(|i| i.rel.len() == 1) {
@@ -538,6 +568,9 @@ pub struct DragRequest {
     base: usize,
     ids: Vec<usize>,
     include_meta: bool,
+    /// パッケージ名のフォルダに入れてドラッグする（ツリーの一番上をつかんだとき）
+    #[serde(default)]
+    package_folder: bool,
 }
 
 #[derive(Serialize)]
@@ -569,6 +602,7 @@ pub fn start_drag(
                     base: request.base,
                     ids: &request.ids,
                     include_meta: request.include_meta,
+                    package_folder: request.package_folder,
                     kind: "drag",
                 },
             )?
@@ -633,6 +667,7 @@ pub fn open_item(
                 base: parent,
                 ids: &[id],
                 include_meta: false,
+                package_folder: false,
                 kind: "open",
             };
             extract_to_temp(&state, &app, &job, &package, pick)?
@@ -778,6 +813,10 @@ pub fn pick_dest(app: AppHandle, current: String) -> Result<Option<String>, Stri
 /// ダウンロードした新しい版を、終了したあとに入れて起動し直す
 #[tauri::command(async)]
 pub fn apply_update(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+    // 入れ替えのときに、ほかのウィンドウも閉じられてしまうため
+    if win::instance_pids().len() > 1 {
+        return Err("ほかのウィンドウを閉じてから、もう一度押してください".into());
+    }
     state.updater.apply_after_exit()?;
     app.exit(0);
     Ok(())
@@ -792,6 +831,17 @@ pub fn quit(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_folder_name_is_the_file_name_without_extension() {
+        let name = |p: &str| package_folder_name(Path::new(p));
+        assert_eq!(name(r"C:\p\package-xxx.unitypackage"), "package-xxx");
+        assert_eq!(name(r"C:\p\Avatar 1.0.2.unitypackage"), "Avatar 1.0.2");
+        // Windows で作れない名前は置き換える
+        assert_eq!(name(r"C:\p\con.unitypackage"), "_con");
+        assert_eq!(name(r"C:\p\trail .unitypackage"), "trail_");
+        assert_eq!(name(r"C:\p\..unitypackage"), "package");
+    }
 
     #[test]
     fn ビルドの情報を読む() {

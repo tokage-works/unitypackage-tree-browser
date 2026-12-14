@@ -26,6 +26,10 @@ export function App() {
       else if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") {
         e.preventDefault();
         dispatch({ type: "openClicked" });
+      } else if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+        // WebView の既定（検索）を止め、展開先へ展開する
+        e.preventDefault();
+        dispatch({ type: "extractShortcutPressed" });
       }
     };
     window.addEventListener("keydown", onKey);

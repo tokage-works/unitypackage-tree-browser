@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Event, initialState, type State, transition } from "./machine";
-import type { NodeDto, PackageDto } from "./types";
+import type { ExtractRequest, NodeDto, PackageDto } from "./types";
 import { formatSize, versionLabel } from "./viewmodel";
 
 function node(parent: number, name: string, dir: boolean, extra: Partial<NodeDto> = {}): NodeDto {
@@ -40,7 +40,7 @@ function run(state: State, ...events: Event[]) {
 
 const context = (startupPath: string | null = null): Event => ({
   type: "contextLoaded",
-  context: { version: "0.1.0", build: null, settings: { dest: "C:\\out", includeMeta: false }, notices: [], startupPath, update: null },
+  context: { version: "0.1.0", build: null, settings: { dest: "C:\\out", includeMeta: false, packageFolder: false }, notices: [], startupPath, update: null },
 });
 
 function opened(): State {
@@ -118,7 +118,7 @@ describe("展開", () => {
     const r = run(opened(), { type: "rowClicked", id: 6, ctrl: false, shift: false }, { type: "extractSelectedClicked" });
     expect(r.effects).toContainEqual({
       type: "extract",
-      request: { packageId: 7, base: 1, ids: [6], dest: "C:\\out", includeMeta: false, onConflict: "ask" },
+      request: { packageId: 7, base: 1, ids: [6], dest: "C:\\out", includeMeta: false, packageFolder: false, onConflict: "ask" },
     });
   });
 
@@ -129,7 +129,7 @@ describe("展開", () => {
     expect(r1.state.phase).toBe("ready");
     const r2 = transition(r1.state, { type: "conflictChosen", choice: "skip" });
     expect(r2.effects).toEqual([
-      { type: "extract", request: { packageId: 7, base: 0, ids: [1], dest: "C:\\out", includeMeta: false, onConflict: "skip" } },
+      { type: "extract", request: { packageId: 7, base: 0, ids: [1], dest: "C:\\out", includeMeta: false, packageFolder: false, onConflict: "skip" } },
     ]);
     const r3 = transition(r2.state, {
       type: "extractFinished",
@@ -160,7 +160,7 @@ describe("ドラッグ", () => {
     const r = transition(s, { type: "rowDragStarted", id: 3 });
     expect(r.state.phase).toBe("dragging");
     expect(r.state.selection).toEqual([3]);
-    expect(r.effects).toContainEqual({ type: "drag", request: { packageId: 7, base: 2, ids: [3], includeMeta: false } });
+    expect(r.effects).toContainEqual({ type: "drag", request: { packageId: 7, base: 2, ids: [3], includeMeta: false, packageFolder: false } });
   });
 
   it("ドラッグ中に自分の上へ落ちたものは開かない", () => {
@@ -174,6 +174,52 @@ describe("ドラッグ", () => {
   it("展開中はドラッグを始めない", () => {
     const s = run(opened(), { type: "extractAllClicked" }).state;
     expect(transition(s, { type: "rowDragStarted", id: 6 }).effects).toEqual([]);
+  });
+
+  it("ツリーのフォルダーは、親から下の形で中身ごとドラッグし、選択と今のフォルダーは変えない", () => {
+    const s = run(opened(), { type: "rowClicked", id: 3, ctrl: false, shift: false }).state;
+    const r = transition(s, { type: "treeDragStarted", id: 2 });
+    expect(r.state.phase).toBe("dragging");
+    expect(r.state.folder).toBe(s.folder);
+    expect(r.state.selection).toEqual(s.selection);
+    expect(r.effects).toEqual([{ type: "drag", request: { packageId: 7, base: 1, ids: [2], includeMeta: false, packageFolder: false } }]);
+  });
+
+  it("ツリーの一番上（パッケージ）は、中身を全部パッケージ名のフォルダーに入れてドラッグする", () => {
+    const r = transition(opened(), { type: "treeDragStarted", id: 0 });
+    expect(r.effects).toEqual([{ type: "drag", request: { packageId: 7, base: 0, ids: [1], includeMeta: false, packageFolder: true } }]);
+  });
+
+  it("処理中とファイルの番号では、ツリーからのドラッグを始めない", () => {
+    const busy = run(opened(), { type: "extractAllClicked" }).state;
+    expect(transition(busy, { type: "treeDragStarted", id: 2 }).effects).toEqual([]);
+    expect(transition(opened(), { type: "treeDragStarted", id: 4 }).effects).toEqual([]);
+  });
+});
+
+describe("展開先へ展開（Ctrl+E）とパッケージ名のフォルダー", () => {
+  const extractOf = (effects: { type: string }[]) =>
+    effects.find((e): e is { type: "extract"; request: ExtractRequest } => e.type === "extract")?.request;
+
+  it("選んだものがあればそれだけ、無ければすべてを展開する", () => {
+    const picked = run(opened(), { type: "rowClicked", id: 6, ctrl: false, shift: false }, { type: "extractShortcutPressed" });
+    expect(extractOf(picked.effects)).toMatchObject({ base: 1, ids: [6] });
+    const all = run(opened(), { type: "listBackgroundClicked" }, { type: "extractShortcutPressed" });
+    expect(extractOf(all.effects)).toMatchObject({ base: 0, ids: [1] });
+  });
+
+  it("ダイアログを開いている間と処理中は何もしない", () => {
+    const about = run(opened(), { type: "aboutClicked" }).state;
+    expect(transition(about, { type: "extractShortcutPressed" }).effects).toEqual([]);
+    const busy = run(opened(), { type: "extractAllClicked" }).state;
+    expect(transition(busy, { type: "extractShortcutPressed" }).effects).toEqual([]);
+  });
+
+  it("チェックを入れると保存し、展開の依頼に載せる", () => {
+    const r = run(opened(), { type: "packageFolderToggled" });
+    expect(r.state.settings.packageFolder).toBe(true);
+    expect(r.effects).toContainEqual({ type: "saveSettings", settings: r.state.settings });
+    expect(extractOf(transition(r.state, { type: "extractAllClicked" }).effects)?.packageFolder).toBe(true);
   });
 });
 

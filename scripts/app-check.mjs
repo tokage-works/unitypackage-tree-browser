@@ -1,7 +1,8 @@
 // アプリを動かして確かめる。人の作業を邪魔しないよう、別のデスクトップで起動し、CDP で操作する。
 //   npm run check
 // 合成の unitypackage を一時フォルダに作って使う。設定・ログ・WebView のデータも一時フォルダに向ける。
-// 結果の画面写真は out/check/ に書く。ドラッグはボタンを押したままの操作が要るので、ここでは確かめない。
+// 結果の画面写真は out/check/ に書く。エクスプローラーへ落とすところはボタンを押したままの操作が要るので、ここでは確かめない
+// （ドラッグの前の書き出しまでを確かめる）。
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -123,6 +124,25 @@ try {
   check(rows === 1, `検索で1件（${rows}）`);
   await page.shot(join(outDir, "5-search.png"));
 
+  // ツリーからのドラッグ。ボタンを押していないので、書き出したあと「離された」として始めない。
+  // 書き出した中身（フォルダーごと）は一時フォルダで確かめる
+  await dispatch({ type: "filterChanged", text: "" });
+  s = await state();
+  const dragged = s.pkg.children[s.folder].find((id) => s.pkg.nodes[id].dir);
+  const before = { folder: s.folder, selection: s.selection };
+  await dispatch({ type: "treeDragStarted", id: dragged });
+  s = await until((s) => s.phase === "ready");
+  check(s.notices.some((n) => n.text.includes("ボタンが離された")), "ツリーからのドラッグ（ボタンを離していたので取りやめ）");
+  check(s.folder === before.folder && JSON.stringify(s.selection) === JSON.stringify(before.selection), "ツリーからのドラッグで今のフォルダーと選択は変わらない");
+  const dragRoot = join(work, "profile", "temp", String(pid), "drag");
+  const written = existsSync(dragRoot)
+    ? readdirSync(dragRoot).flatMap((n) => {
+        const dir = join(dragRoot, n, s.pkg.nodes[dragged].name);
+        return existsSync(dir) ? readdirSync(dir).filter((f) => !f.endsWith(".meta")) : [];
+      })
+    : [];
+  check(written.length === s.pkg.children[dragged].length, `ツリーのフォルダーを中身ごと書き出す（${written.length} 個）`);
+
   // バージョン情報
   await dispatch({ type: "filterChanged", text: "" });
   await dispatch({ type: "aboutClicked" });
@@ -143,6 +163,45 @@ try {
     ),
     "インストールしていない版では更新できないと知らせる",
   );
+
+  // ツリーの一番上（パッケージ）のドラッグは、パッケージ名のフォルダーに入れて書き出す
+  await dispatch({ type: "treeDragStarted", id: 0 });
+  s = await until((s) => s.phase === "ready");
+  const dragDirs = existsSync(dragRoot) ? readdirSync(dragRoot) : [];
+  check(
+    dragDirs.some((n) => existsSync(join(dragRoot, n, "sample", "Assets"))),
+    "ツリーの一番上はパッケージ名のフォルダーに入れる（sample\\Assets）",
+  );
+
+  // パッケージ名のフォルダーを作って、Ctrl+E（選んだものが無いのですべて）
+  const out2 = join(work, "out2");
+  await dispatch({ type: "destChanged", text: out2 });
+  await dispatch({ type: "destCommitted" });
+  await dispatch({ type: "listBackgroundClicked" });
+  await page.run("document.querySelector('.destbar .check input').click()");
+  s = await until((s) => s.settings.packageFolder);
+  await page.run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', ctrlKey: true, bubbles: true }))");
+  s = await until((s) => s.phase === "ready" && existsSync(join(out2, "sample", "Assets")));
+  check(true, "Ctrl+E でパッケージ名のフォルダーの下に全部展開（sample\\Assets）");
+  await page.run("document.querySelector('.destbar .check input').click()");
+  s = await until((s) => !s.settings.packageFolder);
+
+  // 複数起動：引数でパッケージを渡すと、新しいウィンドウで開く。前のウィンドウの一時フォルダーは残す
+  const second = startHidden(exe, {
+    show: SW_SHOWNOACTIVATE,
+    args: [pkg],
+    // WebView2 のデータを共有するウィンドウどうしは、起動の引数をそろえる（違うと WebView2 を作れない）
+    env: { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, UPTB_PROFILE: join(work, "profile") },
+  });
+  let secondTitle = "";
+  for (let i = 0; i < 100 && !secondTitle.startsWith("sample.unitypackage"); i++) {
+    await sleep(200);
+    secondTitle = windowTitle(second);
+  }
+  check(secondTitle === "sample.unitypackage - UnityPackage Tree Browser", `2つ目のウィンドウが引数のパッケージを開く（${secondTitle}）`);
+  check(existsSync(dragRoot), "2つ目を起動しても、1つ目の一時フォルダーは消さない");
+  closeWindow(second);
+  await sleep(1000);
 
   // 壊れたファイル
   await dispatch({ type: "pathsDropped", paths: [join(work, "profile", "config", "nothing.unitypackage")] });

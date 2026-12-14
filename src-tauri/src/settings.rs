@@ -1,4 +1,4 @@
-//! 設定（展開先・.meta を出すか）。`%APPDATA%\<identifier>\settings.json` に置く。
+//! 設定（展開先・.meta を出すか・パッケージ名のフォルダを作るか）。`%APPDATA%\<identifier>\settings.json` に置く。
 
 use std::fs;
 use std::io;
@@ -17,6 +17,9 @@ pub struct Settings {
     /// .meta も書き出す（既定は出さない）
     #[serde(deserialize_with = "lenient")]
     pub include_meta: bool,
+    /// 展開先の下にパッケージ名のフォルダを作る（既定は作らない）
+    #[serde(deserialize_with = "lenient")]
+    pub package_folder: bool,
 }
 
 /// 型の違う値は、その項目だけ既定値に読み替える（ファイル全体を壊れた扱いにしない）
@@ -130,6 +133,7 @@ mod tests {
         let s = Settings {
             dest: r"D:\展開先".into(),
             include_meta: true,
+            package_folder: true,
         };
         save(&path, &s).unwrap();
         match load(&path, "2026-12-14 10:00:00") {

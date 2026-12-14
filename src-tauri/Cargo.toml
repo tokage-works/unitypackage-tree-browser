@@ -40,7 +40,6 @@ tauri-build = { version = "2", features = [] }
 uptb-core = { path = "core" }
 tauri = { version = "2.13", features = [] }
 tauri-plugin-dialog = "2"
-tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # アイコンの画素を PNG にして画面へ渡す
@@ -58,7 +57,9 @@ windows = { version = "0.62", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Ole",
+  "Win32_System_ProcessStatus",
   "Win32_System_SystemInformation",
+  "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",

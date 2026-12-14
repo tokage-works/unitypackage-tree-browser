@@ -8,7 +8,7 @@ UnityPackage Tree Browser の配布物（exe）に含まれる第三者のソフ
 
 | ライセンス | crate の数 |
 |---|---|
-| MIT License（MIT） | 214 |
+| MIT License（MIT） | 207 |
 | Unicode License v3（Unicode-3.0） | 19 |
 | Apache License 2.0（Apache-2.0） | 6 |
 | BSD 3-Clause "New" or "Revised" License（BSD-3-Clause） | 5 |
@@ -123,7 +123,6 @@ MPL-2.0 の crate のソースは、crates.io の各 crate のページから取
 | mime | 0.3.18 | MIT OR Apache-2.0 |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
-| mio | 1.2.6 | MIT |
 | muda | 0.22.2 | Apache-2.0 OR MIT |
 | new_debug_unreachable | 1.0.6 | MIT |
 | normpath | 1.5.2 | MIT OR Apache-2.0 |
@@ -181,7 +180,6 @@ MPL-2.0 の crate のソースは、crates.io の各 crate のページから取
 | simd-adler32 | 0.3.10 | MIT |
 | siphasher | 1.0.5 | MIT OR Apache-2.0 |
 | smallvec | 1.16.6 | MIT OR Apache-2.0 |
-| socket2 | 0.6.7 | MIT OR Apache-2.0 |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | string_cache | 0.11.0 | MIT OR Apache-2.0 |
 | strsim | 0.11.1 | MIT |
@@ -196,7 +194,6 @@ MPL-2.0 の crate のソースは、crates.io の各 crate のページから取
 | tauri-macros | 2.8.1 | Apache-2.0 OR MIT |
 | tauri-plugin-dialog | 2.9.0 | Apache-2.0 OR MIT |
 | tauri-plugin-fs | 2.8.0 | Apache-2.0 OR MIT |
-| tauri-plugin-single-instance | 2.5.5 | Apache-2.0 OR MIT |
 | tauri-runtime | 2.13.1 | Apache-2.0 OR MIT |
 | tauri-runtime-wry | 2.14.0 | Apache-2.0 OR MIT |
 | tauri-utils | 2.11.1 | Apache-2.0 OR MIT |
@@ -212,9 +209,6 @@ MPL-2.0 の crate のソースは、crates.io の各 crate のページから取
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |
-| tracing | 0.1.44 | MIT |
-| tracing-attributes | 0.1.32 | MIT |
-| tracing-core | 0.1.37 | MIT |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 |
 | typeid | 1.0.3 | MIT OR Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
@@ -1195,7 +1189,6 @@ DEALINGS IN THE SOFTWARE.
 使っている crate：
 - cfg-if 1.0.5
 - filetime 0.2.30
-- socket2 0.6.7
 
 ````text
 Copyright (c) 2014 Alex Crichton
@@ -1223,34 +1216,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-````
-
-### MIT License（MIT）
-
-使っている crate：
-- mio 1.2.6
-
-````text
-Copyright (c) 2014 Carl Lerche and other MIO contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
 
 ````
 
@@ -2407,42 +2372,6 @@ DEALINGS IN THE SOFTWARE.
 
 ````text
 Copyright (c) 2019 Nick Fitzgerald
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-````
-
-### MIT License（MIT）
-
-使っている crate：
-- tracing-attributes 0.1.32
-- tracing-core 0.1.37
-- tracing 0.1.44
-
-````text
-Copyright (c) 2019 Tokio Contributors
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3708,7 +3637,6 @@ SOFTWARE.
 - dpi 0.1.2
 - tauri-plugin-dialog 2.9.0
 - tauri-plugin-fs 2.8.0
-- tauri-plugin-single-instance 2.5.5
 - velopack 1.3.39-g8d2844f
 - webview2-com-macros 0.8.1
 - webview2-com-sys 0.39.1
@@ -4107,7 +4035,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ### MIT License（MIT）
 
 使っている crate：
-- tracing-core 0.1.37
 - zip 9.9.0
 
 ````text

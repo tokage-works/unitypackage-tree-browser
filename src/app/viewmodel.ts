@@ -72,6 +72,8 @@ export interface ViewModel {
     canOpen: boolean;
     canExtractSelected: boolean;
     canExtractAll: boolean;
+    /** 展開先へ展開（Ctrl+E）。選んだものがあればそれだけ、無ければすべて */
+    canExtractToDest: boolean;
     canQuit: boolean;
   };
   toolbar: {
@@ -84,8 +86,8 @@ export interface ViewModel {
     filter: string;
     filterEnabled: boolean;
   };
-  dest: { value: string; enabled: boolean; canReveal: boolean };
-  tree: { rows: TreeRow[]; width: number } | null;
+  dest: { value: string; enabled: boolean; canReveal: boolean; packageFolder: boolean };
+  tree: { rows: TreeRow[]; width: number; dragEnabled: boolean } | null;
   list: {
     rows: ListRow[];
     sort: { key: SortKey; desc: boolean };
@@ -215,7 +217,14 @@ export function viewModel(state: State): ViewModel {
 
   return {
     phase: state.phase,
-    menu: { open: state.menu, canOpen: idle, canExtractSelected, canExtractAll, canQuit: idle },
+    menu: {
+      open: state.menu,
+      canOpen: idle,
+      canExtractSelected,
+      canExtractAll,
+      canExtractToDest: canExtractSelected || canExtractAll,
+      canQuit: idle,
+    },
     toolbar: {
       canOpen: idle,
       canExtractSelected,
@@ -226,8 +235,13 @@ export function viewModel(state: State): ViewModel {
       filter: state.filter,
       filterEnabled: ready,
     },
-    dest: { value: state.destDraft, enabled: !busy, canReveal: state.destDraft.trim() !== "" },
-    tree: pkg ? { rows: treeRows(state, pkg), width: state.treeWidth } : null,
+    dest: {
+      value: state.destDraft,
+      enabled: !busy,
+      canReveal: state.destDraft.trim() !== "",
+      packageFolder: state.settings.packageFolder,
+    },
+    tree: pkg ? { rows: treeRows(state, pkg), width: state.treeWidth, dragEnabled: ready } : null,
     list,
     preview,
     progress: busy ? { label: progressLabel(state), percent, cancelling: state.cancelling } : null,

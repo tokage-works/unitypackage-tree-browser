@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
-use tauri::{Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 use crate::commands::AppState;
 use crate::settings::Loaded;
@@ -30,22 +30,8 @@ pub fn handle_installer() {
 }
 
 pub fn run() {
-    let mut builder = tauri::Builder::default();
-    // 二重に起動したら、動いているほうを前に出し、渡されたパッケージを開く（最初のプラグインにする）。
-    // 開発版には付けない。付けると、使っている版が開いているあいだ開発版を起動できない
-    if !cfg!(debug_assertions) {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-            if let Some(path) = commands::path_from_args(&argv, std::path::Path::new(&cwd)) {
-                let _ = app.emit(commands::EVENT_OPEN_PATH, path);
-            }
-        }));
-    }
-    let app = builder
+    // 複数起動できる（起動のたびに新しいウィンドウ。引数で渡したパッケージはそのウィンドウで開く）
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_context,
@@ -97,10 +83,14 @@ pub fn run() {
             };
             let cwd = std::env::current_dir().unwrap_or_default();
             let args: Vec<String> = std::env::args().collect();
-            let temp_dir = prepare_temp(&dirs.temp);
-            // 前回ダウンロードしたままの新しい版があれば、ここで入れて起動し直す（ウィンドウを作る前）
+            let running = win::instance_pids();
+            let temp_dir = prepare_temp(&dirs.temp, &running);
+            // 前回ダウンロードしたままの新しい版があれば、ここで入れて起動し直す（ウィンドウを作る前）。
+            // ほかのウィンドウが開いているときは入れない（入れ替えでそのウィンドウも閉じられるため）
             let updater = Arc::new(update::Updater::new());
-            updater.apply_pending_on_startup();
+            if running.len() <= 1 {
+                updater.apply_pending_on_startup();
+            }
             app.manage(AppState {
                 config_path,
                 settings: Mutex::new(loaded),
@@ -170,13 +160,19 @@ pub fn run() {
     }
 }
 
-/// 一時フォルダを用意する。前に起動したときの残り（ほかのプロセス番号のフォルダ）は消す。
-/// エクスプローラーがドロップのあとでコピーを続けることがあるので、自分のぶんは終了時に消さない
-fn prepare_temp(root: &std::path::Path) -> PathBuf {
+/// 一時フォルダを用意する。前に起動したときの残り（もう動いていないプロセスの番号のフォルダ）は消す。
+/// 動いているほかのウィンドウのぶんは残す。エクスプローラーがドロップのあとでコピーを続けることがあるので、
+/// 自分のぶんは終了時に消さない
+fn prepare_temp(root: &std::path::Path, running: &[u32]) -> PathBuf {
     let mine = root.join(std::process::id().to_string());
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
-            if entry.path() != mine {
+            let alive = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+                .is_some_and(|pid| running.contains(&pid));
+            if !alive {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }

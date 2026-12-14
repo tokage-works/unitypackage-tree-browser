@@ -60,7 +60,9 @@ public static class HiddenDesktop {
 
   // Starts a program, its window shown the given way (nCmdShow), on the
   // named desktop (empty: the user's). Never falls back to the user's.
-  public static int Run(string app, short show, string desktop) {
+  // cmd: the whole command line (empty: none). CreateProcessW may write to
+  // it, so it is passed in a buffer of its own.
+  public static int Run(string app, string cmd, short show, string desktop) {
     SI si = new SI(); si.cb = Marshal.SizeOf(typeof(SI));
     // 0x100 (STARTF_USESTDHANDLES) with empty handles: the program gets no
     // standard streams. A console program (a Tauri debug build, for one)
@@ -71,7 +73,10 @@ public static class HiddenDesktop {
     if (desktop != "") { d = Desktop(desktop); si.desktop = desktop; }
     PI pi;
     // 0x4 (CREATE_SUSPENDED): the program waits until it holds the desktop.
-    if (!CreateProcessW(app, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, false, 0x4, IntPtr.Zero, null, ref si, out pi))
+    IntPtr line = cmd == "" ? IntPtr.Zero : Marshal.StringToHGlobalUni(cmd);
+    bool ok = CreateProcessW(app, line, IntPtr.Zero, IntPtr.Zero, false, 0x4, IntPtr.Zero, null, ref si, out pi);
+    if (line != IntPtr.Zero) Marshal.FreeHGlobal(line);
+    if (!ok)
       throw new Exception("CreateProcess failed: " + Marshal.GetLastWin32Error());
     // A desktop is destroyed when its last handle is closed, and this
     // PowerShell's handle closes when it exits, right after this returns.
@@ -159,11 +164,12 @@ export const SW_SHOWNOACTIVATE = 4;
  * from activating itself later). Never falls back to the user's desktop:
  * if the other one cannot be made, this throws.
  */
-export function startHidden(exe, { env = {}, desktop = HIDDEN, show = SW_SHOWMINNOACTIVE } = {}) {
+/** args: arguments for the program, each quoted as Windows programs expect (no embedded quotes). */
+export function startHidden(exe, { env = {}, desktop = HIDDEN, show = SW_SHOWMINNOACTIVE, args = [] } = {}) {
   const set = Object.entries(env)
     .map(([k, v]) => `$env:${k}=${quoted(v)}`)
     .join("; ");
-  return Number(powershell(`${set}; ${NATIVE}; [HiddenDesktop]::Run(${quoted(exe)}, ${show}, ${quoted(desktop)})`));
+  return Number(powershell(`${set}; ${NATIVE}; [HiddenDesktop]::Run(${quoted(exe)}, ${quoted(args.length ? [exe, ...args].map((a) => `"${a}"`).join(" ") : "")}, ${show}, ${quoted(desktop)})`));
 }
 
 /** The title of the process's main window, "" when it has none (yet). */

@@ -5,6 +5,8 @@ export interface Settings {
   dest: string;
   /** .meta も書き出す */
   includeMeta: boolean;
+  /** 展開先の下にパッケージ名のフォルダを作る */
+  packageFolder: boolean;
 }
 
 export interface BuildInfo {
@@ -64,6 +66,7 @@ export interface ExtractRequest {
   ids: number[];
   dest: string;
   includeMeta: boolean;
+  packageFolder: boolean;
   onConflict: OnConflict;
 }
 
@@ -76,6 +79,8 @@ export interface DragRequest {
   base: number;
   ids: number[];
   includeMeta: boolean;
+  /** パッケージ名のフォルダに入れてドラッグする */
+  packageFolder: boolean;
 }
 
 export interface DragOutcome {

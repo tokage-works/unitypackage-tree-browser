@@ -104,7 +104,6 @@ export type Event =
   | { type: "dragEntered" }
   | { type: "dragLeft" }
   | { type: "pathsDropped"; paths: string[] }
-  | { type: "openPathRequested"; path: string }
   | { type: "progress"; progress: Progress }
   | { type: "packageOpened"; pkg: PackageDto }
   | { type: "openFailed"; message: string }
@@ -140,6 +139,8 @@ export type Event =
   | { type: "rowClicked"; id: number; ctrl: boolean; shift: boolean }
   | { type: "rowDoubleClicked"; id: number }
   | { type: "rowDragStarted"; id: number }
+  /** 左のツリーのフォルダーをつかんで動かした */
+  | { type: "treeDragStarted"; id: number }
   | { type: "listBackgroundClicked" }
   | { type: "listKey"; key: ListKey; shift: boolean; page: number }
   | { type: "sortClicked"; key: SortKey }
@@ -149,6 +150,9 @@ export type Event =
   | { type: "pickDestClicked" }
   | { type: "revealDestClicked" }
   | { type: "includeMetaToggled" }
+  | { type: "packageFolderToggled" }
+  /** Ctrl+E・メニューの「展開先へ展開」。選んだものがあればそれだけ、無ければすべて */
+  | { type: "extractShortcutPressed" }
   | { type: "conflictChosen"; choice: ConflictChoice }
   | { type: "noticeDismissed"; id: number }
   | { type: "noticeRevealClicked"; id: number };
@@ -185,7 +189,7 @@ export const initialState: State = {
   focus: null,
   sort: { key: "name", desc: false },
   filter: "",
-  settings: { dest: "", includeMeta: false },
+  settings: { dest: "", includeMeta: false, packageFolder: false },
   destDraft: "",
   progress: null,
   cancelling: false,
@@ -326,6 +330,7 @@ function startExtract(state: State, base: number, ids: number[]): Result {
     ids,
     dest,
     includeMeta: settings.includeMeta,
+    packageFolder: settings.packageFolder,
     onConflict: "ask",
   };
   const effects: Effect[] = [{ type: "extract", request }];
@@ -342,6 +347,27 @@ function startExtract(state: State, base: number, ids: number[]): Result {
       extracting: request,
     },
     effects,
+  };
+}
+
+function canDrag(state: State): boolean {
+  return state.phase === "ready" && state.pkg !== null && state.modal.type === "none";
+}
+
+/** ドラッグのために書き出し始める。base から下の形で ids を書き出す（packageFolder ならパッケージ名のフォルダに入れる） */
+function startDrag(prev: Result, base: number, ids: number[], packageFolder = false): Result {
+  const { state } = prev;
+  if (!state.pkg || ids.length === 0) return prev;
+  const request: DragRequest = {
+    packageId: state.pkg.id,
+    base,
+    ids,
+    includeMeta: state.settings.includeMeta,
+    packageFolder,
+  };
+  return {
+    state: { ...state, menu: null, phase: "dragging", progress: null, cancelling: false },
+    effects: [...prev.effects, { type: "drag", request }],
   };
 }
 
@@ -409,9 +435,6 @@ export function transition(state: State, event: Event): Result {
       const path = event.paths.find((p) => p.toLowerCase().endsWith(".unitypackage")) ?? event.paths[0];
       return path ? requestOpen(state, path) : same({ ...state, dragOver: false });
     }
-    case "openPathRequested":
-      return requestOpen(state, event.path);
-
     case "progress":
       return same(isBusy(state) ? { ...state, progress: event.progress } : state);
 
@@ -551,6 +574,11 @@ export function transition(state: State, event: Event): Result {
 
     case "extractSelectedClicked":
       return startExtract({ ...state, menu: null }, state.folder, state.selection);
+    case "extractShortcutPressed":
+      if (state.phase !== "ready" || state.modal.type !== "none") return same(state);
+      return state.selection.length > 0
+        ? transition(state, { type: "extractSelectedClicked" })
+        : transition(state, { type: "extractAllClicked" });
     case "extractAllClicked":
       return startExtract({ ...state, menu: null }, ROOT, state.pkg ? state.pkg.children[ROOT] : []);
     case "cancelClicked":
@@ -591,20 +619,18 @@ export function transition(state: State, event: Event): Result {
     case "rowDoubleClicked":
       return openItem(state, event.id);
     case "rowDragStarted": {
-      const pkg = state.pkg;
-      if (state.phase !== "ready" || !pkg || state.modal.type !== "none") return same(state);
+      if (!canDrag(state)) return same(state);
       const picked = state.selection.includes(event.id) ? state.selection : [event.id];
       const base = select(state, picked, picked === state.selection ? state.anchor : event.id, event.id);
-      const request: DragRequest = {
-        packageId: pkg.id,
-        base: state.folder,
-        ids: picked,
-        includeMeta: state.settings.includeMeta,
-      };
-      return {
-        state: { ...base.state, menu: null, phase: "dragging", progress: null, cancelling: false },
-        effects: [...base.effects, { type: "drag", request }],
-      };
+      return startDrag(base, state.folder, picked);
+    }
+    case "treeDragStarted": {
+      const pkg = state.pkg;
+      if (!canDrag(state) || !pkg || !pkg.nodes[event.id]?.dir) return same(state);
+      // 一番上（パッケージ）をつかんだら、中身を全部パッケージ名のフォルダーに入れて。ほかは、そのフォルダーを中身ごと。
+      // ツリーの今のフォルダーや一覧の選択は変えない（エクスプローラーと同じ）
+      if (event.id === ROOT) return startDrag(same(state), ROOT, pkg.children[ROOT], true);
+      return startDrag(same(state), pkg.nodes[event.id].parent, [event.id]);
     }
     case "listBackgroundClicked":
       return select(state, [], null, null);
@@ -635,6 +661,11 @@ export function transition(state: State, event: Event): Result {
     case "revealDestClicked": {
       const dest = state.destDraft.trim();
       return dest ? { state, effects: [{ type: "reveal", path: dest }] } : same(state);
+    }
+    case "packageFolderToggled": {
+      if (isBusy(state)) return same(state);
+      const settings = { ...state.settings, packageFolder: !state.settings.packageFolder };
+      return { state: { ...state, settings }, effects: [{ type: "saveSettings", settings }] };
     }
     case "includeMetaToggled": {
       if (isBusy(state)) return same(state);

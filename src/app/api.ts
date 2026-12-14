@@ -44,7 +44,6 @@ export const api = {
 
 export interface HostHandlers {
   onProgress: (p: Progress) => void;
-  onOpenPath: (path: string) => void;
   onDragEnter: () => void;
   onDragLeave: () => void;
   onDrop: (paths: string[]) => void;
@@ -55,7 +54,6 @@ export interface HostHandlers {
 export async function subscribe(h: HostHandlers): Promise<UnlistenFn> {
   const offs = await Promise.all([
     listen<Progress>("job-progress", (e) => h.onProgress(e.payload)),
-    listen<string>("open-path", (e) => h.onOpenPath(e.payload)),
     listen<string>("update-ready", (e) => h.onUpdateReady(e.payload)),
     getCurrentWebview().onDragDropEvent((e) => {
       const p = e.payload;

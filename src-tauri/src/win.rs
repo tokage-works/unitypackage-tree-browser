@@ -248,3 +248,62 @@ pub fn shell_open(path: &Path) -> bool {
     };
     r.0 as isize > 32
 }
+
+/// 同じ exe で動いているプロセスの番号（自分を含む）。読めないプロセスは数えない。
+/// 複数起動したときに、ほかのウィンドウの一時フォルダを消さない・更新で巻き込まないために使う
+pub fn instance_pids() -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::K32EnumProcesses;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+
+    let Ok(me) = std::env::current_exe() else {
+        return vec![std::process::id()];
+    };
+    let mut pids = vec![0u32; 4096];
+    let mut needed = 0u32;
+    let bytes = (pids.len() * std::mem::size_of::<u32>()) as u32;
+    // SAFETY: pids は bytes の大きさがあり、呼び出しの間生きている
+    if !unsafe { K32EnumProcesses(pids.as_mut_ptr(), bytes, &mut needed) }.as_bool() {
+        return vec![std::process::id()];
+    }
+    pids.truncate(needed as usize / std::mem::size_of::<u32>());
+    let mut found = Vec::new();
+    for pid in pids {
+        if pid == 0 {
+            continue;
+        }
+        // SAFETY: 引数は値だけ。失敗（権限が無い、終わった）なら飛ばす
+        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        else {
+            continue;
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: buf は len の長さがあり、handle は上で開いたもの
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                windows_core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .is_ok();
+        // SAFETY: 上で開いたハンドルを1回だけ閉じる
+        let _ = unsafe { CloseHandle(handle) };
+        if ok
+            && std::path::Path::new(&String::from_utf16_lossy(&buf[..len as usize]))
+                .as_os_str()
+                .eq_ignore_ascii_case(me.as_os_str())
+        {
+            found.push(pid);
+        }
+    }
+    if !found.contains(&std::process::id()) {
+        found.push(std::process::id());
+    }
+    found
+}

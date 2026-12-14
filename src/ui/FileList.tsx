@@ -2,10 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SortKey } from "../app/listing";
 import type { Event, ListKey } from "../app/machine";
 import type { ListRow, ViewModel } from "../app/viewmodel";
+import { DRAG_THRESHOLD } from "./drag";
 
 const ROW = 22;
-/** これ以上動かしたらドラッグとみなす（px） */
-const DRAG_THRESHOLD = 5;
 
 interface Column {
   key: SortKey | "location" | "meta";

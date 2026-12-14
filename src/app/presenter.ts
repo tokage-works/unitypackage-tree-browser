@@ -135,7 +135,6 @@ export function useRootPresenter(): { state: State; dispatch: (e: Event) => void
     // 購読を始めてから、起動時の情報を取りに行く（その間の知らせを取りこぼさない）
     subscribe({
       onProgress: (progress) => store.dispatch({ type: "progress", progress }),
-      onOpenPath: (path) => store.dispatch({ type: "openPathRequested", path }),
       onDragEnter: () => store.dispatch({ type: "dragEntered" }),
       onDragLeave: () => store.dispatch({ type: "dragLeft" }),
       onDrop: (paths) => store.dispatch({ type: "pathsDropped", paths }),

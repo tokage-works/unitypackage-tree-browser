@@ -23,6 +23,12 @@ export function MenuBar({ props, onEvent }: { props: ViewModel["menu"]; onEvent:
       id: "extract",
       label: "展開(E)",
       items: [
+        {
+          label: "展開先へ展開",
+          shortcut: "Ctrl+E",
+          enabled: props.canExtractToDest,
+          event: { type: "extractShortcutPressed" },
+        },
         { label: "選んだものを展開", enabled: props.canExtractSelected, event: { type: "extractSelectedClicked" } },
         { label: "すべて展開", enabled: props.canExtractAll, event: { type: "extractAllClicked" } },
       ],

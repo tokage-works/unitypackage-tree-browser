@@ -1,4 +1,7 @@
-# v* のタグを push したら、検査とビルドをして、配布物を GitHub の Releases に公開する。
+# v* のタグを push したら、ビルドして、配布物を GitHub の Releases に公開する。
+# 型チェック・テスト・lint は繰り返さない。同じコミットを main に push したときの CI（ci.yml）が成功していることを確かめてから始める
+# （CI が動いている間は終わるまで待つ。main に無いコミットのタグは止める）。
+# Rust のキャッシュは使わない。配布用の設定（release）のビルドは CI のキャッシュと重ならず、タグどうしではキャッシュを読めないため。
 #   - Velopack：Setup、ポータブル版の zip、更新用のパッケージ
 #   - exe 単体
 # 版は package.json の version（src-tauri/Cargo.toml と同じであること）、リリースの説明は CHANGELOG.md の「## <版>」の節
@@ -13,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -42,33 +46,40 @@ jobs:
         # 更新の取得元（Cargo.toml の repository）が、このリポジトリを指しているかも確かめる
         run: node scripts/release-info.mjs --tag $env:TAG --repository $env:EXPECTED_REPOSITORY
 
+      - name: このコミットの CI が通っているか確かめる
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          $deadline = (Get-Date).AddMinutes(60)
+          while ($true) {
+            $json = gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=$env:SHA&branch=main&event=push" --jq "[.workflow_runs[] | {status, conclusion}]"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            $runs = @($json | ConvertFrom-Json)
+            if ($runs | Where-Object { $_.conclusion -eq "success" }) {
+              Write-Output "CI は成功しています"
+              exit 0
+            }
+            if (-not ($runs | Where-Object { $_.status -ne "completed" })) {
+              Write-Output "::error::このコミット（$env:SHA）で成功した main の CI がありません。main に push して CI が通ってからタグを打ってください"
+              exit 1
+            }
+            if ((Get-Date) -gt $deadline) {
+              Write-Output "::error::CI が 60 分たっても終わりません"
+              exit 1
+            }
+            Write-Output "CI の終わりを待っています"
+            Start-Sleep -Seconds 30
+          }
+
       - name: npm の依存を入れる
         run: npm ci
-
-      - name: 画面の型チェック
-        run: npm run typecheck
-
-      - name: 画面のテスト
-        run: npm test
 
       - name: 画面のビルド
         run: npm run ui:build
 
       - name: Rust のツールチェーン（rust-toolchain.toml の版）
         run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: "src-tauri -> ../target"
-
-      - name: 整形の確認
-        run: npm run fmt:check
-
-      - name: lint
-        run: npm run clippy
-
-      - name: Rust のテスト
-        run: npm run test:rust
 
       # 版は .config/dotnet-tools.json（src-tauri/Cargo.toml の velopack と同じ版）。`dotnet vpk` で呼ぶ
       - name: Velopack の CLI を入れる

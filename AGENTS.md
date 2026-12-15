@@ -38,5 +38,5 @@ Explzhのように、そのままエクスプローラー風で表示、DnDで�
 - cargo は直接動かさず、npm scripts（`scripts/with-target.mjs` 経由）で動かす。target は `%LOCALAPPDATA%\unitypackage-tree-browser\target`
 - Velopack の packId は `UnityPackageTreeBrowser`（`scripts/release-info.mjs`）。更新の取得元は `src-tauri/Cargo.toml` の `repository`。vpk の版は crate と同じにする（`.config/dotnet-tools.json`）
 - Velopack の通信が使う aws-lc-sys（C のコード）は、レジストリのパス（ユーザー名入り）を exe に残す。`scripts/build.mjs` が MSVC の `/d1trimfile` で削り、ビルドのあとに exe を検査する
-- 配布は GitHub Actions（`v*` のタグで `release.yml`）。手元でビルドした exe は配らない
+- 配布は GitHub Actions（`v*` のタグで `release.yml`）。手元でビルドした exe は配らない。release.yml は検査を繰り返さず、同じコミットの main の CI（ci.yml）が成功しているのを確かめてからビルドする（main に push して CI が通ってからタグを打つ）。Rust のキャッシュは使わない（release のビルドは CI のキャッシュと重ならず、タグどうしでは読めない）
 - 複数起動できる（単一起動にしない）。一時フォルダは、動いているプロセスの番号のぶんを残して消す。更新は、ほかのウィンドウがあるときは入れない（Velopack の入れ替えで、そのプロセスが止められるため）。同じ exe のプロセスは `win::instance_pids` で数える

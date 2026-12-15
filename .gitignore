@@ -11,4 +11,6 @@ src-tauri/gen/
 out/
 *.local.md
 samples/
+# BOOTH の出品用の画像と文章。手元だけに置く
+/booth/
 .claude/

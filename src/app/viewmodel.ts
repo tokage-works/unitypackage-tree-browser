@@ -2,8 +2,8 @@
 
 import { listIds, type SortKey, typeName } from "./listing";
 import { isBusy, type Menu, type Modal, type Notice, type PreviewMode, type State } from "./machine";
-import { ancestry, displayPath, folderChildren, kindKey, type Pkg, ROOT, visibleTree } from "./pkg";
-import type { BuildInfo, ModelFormat, ModelStats, OutlineRow, ScenePreview } from "./types";
+import { ancestry, displayPath, folderChildren, isUnloaded, kindKey, type Pkg, ROOT, visibleTree } from "./pkg";
+import type { BuildInfo, ModelFormat, ModelStats, OutlineRow, ScenePreview, ShellMenuTarget } from "./types";
 
 export function formatSize(bytes: number): string {
   // エクスプローラーと同じく KB で切り上げる
@@ -108,13 +108,10 @@ export interface ViewModel {
   modal: Modal;
   /** 設定のダイアログ。開いていなければ null */
   settings: {
-    /** 右クリックのメニューに、この exe が登録されている */
-    checked: boolean;
-    enabled: boolean;
+    /** 右クリックのメニュー（.unitypackage と .zip） */
+    items: SettingsItem[];
     /** 状態を読み込んでいる、または変えている */
     working: boolean;
-    /** 別の場所の exe が登録されているときの、その場所 */
-    otherExe: string | null;
   } | null;
   dropOverlay: boolean;
   status: {
@@ -123,6 +120,36 @@ export interface ViewModel {
     version: string;
     /** 新しい版の更新ボタン。無ければ出さない */
     update: { label: string; enabled: boolean } | null;
+  };
+}
+
+export interface SettingsItem {
+  target: ShellMenuTarget;
+  label: string;
+  /** 右クリックのメニューに、この exe が登録されている */
+  checked: boolean;
+  enabled: boolean;
+  /** 別の場所の exe が登録されているときの、その場所 */
+  otherExe: string | null;
+}
+
+const SHELL_MENU_LABELS: Record<ShellMenuTarget, string> = {
+  unitypackage: ".unitypackage の右クリックメニューに「UnityPackage Tree Browser で開く」を出す",
+  zip: ".zip の右クリックメニューにも出す",
+};
+
+function settingsView(modal: Extract<Modal, { type: "settings" }>): NonNullable<ViewModel["settings"]> {
+  const menu = modal.shellMenu;
+  const targets: ShellMenuTarget[] = ["unitypackage", "zip"];
+  return {
+    items: targets.map((target) => ({
+      target,
+      label: SHELL_MENU_LABELS[target],
+      checked: menu?.[target].pointsHere ?? false,
+      enabled: !modal.busy && menu !== null,
+      otherExe: menu && !menu[target].pointsHere ? menu[target].registered : null,
+    })),
+    working: modal.busy || menu === null,
   };
 }
 
@@ -212,8 +239,9 @@ function treeRows(state: State, pkg: Pkg): TreeRow[] {
     id,
     depth,
     name: pkg.nodes[id].name,
-    icon: folderIcon,
-    hasChildren: folderChildren(pkg, id).length > 0,
+    icon: pkg.nodes[id].package ? (state.kinds[".unitypackage"]?.icon ?? folderIcon) : folderIcon,
+    // 開いていない unitypackage は、開くと中身が出る
+    hasChildren: isUnloaded(pkg, id) || folderChildren(pkg, id).length > 0,
     expanded: open.has(id),
     current: id === state.folder,
   }));
@@ -234,7 +262,19 @@ function previewBody(state: State, pkg: Pkg): PreviewBody {
   if (!p) {
     const n = state.selection.length;
     if (n > 1) return { kind: "hint", text: `${n} 個を選んでいます` };
-    if (n === 1) return { kind: "hint", text: "フォルダーです" };
+    if (n === 1) {
+      const node = pkg.nodes[state.selection[0]];
+      if (node?.package) {
+        if (node.encrypted) return { kind: "hint", text: "パスワード付きのため、開けません" };
+        return {
+          kind: "hint",
+          text: node.loaded
+            ? `unitypackage（${formatTotal(node.size)}）。ダブルクリックで中へ移ります`
+            : `unitypackage（${formatTotal(node.size)}）。ダブルクリックで中を開きます`,
+        };
+      }
+      return { kind: "hint", text: "フォルダーです" };
+    }
     return { kind: "hint", text: "ファイルを1つ選ぶと、中身をここに表示します" };
   }
   const name = pkg.nodes[p.id]?.name ?? "";
@@ -288,6 +328,8 @@ function progressLabel(state: State): string {
   switch (state.phase) {
     case "opening":
       return "開いています";
+    case "loadingInner":
+      return "unitypackage を開いています";
     case "extracting":
       return "展開しています";
     case "dragging":
@@ -324,7 +366,7 @@ export function viewModel(state: State): ViewModel {
         name: n.name,
         icon: state.kinds[key]?.icon ?? null,
         dir: n.dir,
-        size: n.dir ? "" : formatSize(n.size),
+        size: n.dir && !n.package ? "" : formatSize(n.size),
         type: typeName(state.kinds, key),
         mtime: formatDate(n.mtime),
         guid: n.guid,
@@ -346,9 +388,17 @@ export function viewModel(state: State): ViewModel {
       showLocation,
       dragEnabled: ready,
       focusIndex: state.focus === null ? -1 : ids.indexOf(state.focus),
-      empty: rows.length === 0 ? (showLocation ? "見つかりませんでした" : "このフォルダーは空です") : null,
+      empty:
+        rows.length === 0
+          ? showLocation
+            ? "見つかりませんでした"
+            : isUnloaded(pkg, state.folder)
+              ? "まだ開いていない unitypackage です"
+              : "このフォルダーは空です"
+          : null,
     };
-    const dirs = ids.filter((i) => pkg.nodes[i].dir).length;
+    // zip の中の unitypackage は、エクスプローラーの zip と同じくファイルとして数える
+    const dirs = ids.filter((i) => pkg.nodes[i].dir && !pkg.nodes[i].package).length;
     const files = ids.length - dirs;
     const bytes = ids.reduce((sum, i) => sum + pkg.nodes[i].size, 0);
     const sel = state.selection.length;
@@ -397,16 +447,7 @@ export function viewModel(state: State): ViewModel {
     progress: busy ? { label: progressLabel(state), percent, cancelling: state.cancelling } : null,
     notices: state.notices,
     modal: state.modal,
-    settings:
-      state.modal.type === "settings"
-        ? {
-            checked: state.modal.shellMenu?.pointsHere ?? false,
-            enabled: !state.modal.busy && state.modal.shellMenu !== null,
-            working: state.modal.busy || state.modal.shellMenu === null,
-            otherExe:
-              state.modal.shellMenu && !state.modal.shellMenu.pointsHere ? state.modal.shellMenu.registered : null,
-          }
-        : null,
+    settings: state.modal.type === "settings" ? settingsView(state.modal) : null,
     dropOverlay: state.dragOver,
     status: {
       counts,

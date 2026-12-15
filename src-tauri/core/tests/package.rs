@@ -9,7 +9,8 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use uptb_core::Error;
 use uptb_core::extract::{self, Options};
-use uptb_core::reader::{self, Asset};
+use uptb_core::reader::{self, Asset, Source};
+use uptb_core::session::{OpenOptions, Session};
 use uptb_core::tree::{self, ROOT, Tree};
 
 /// パッケージに入れる1つのアセット
@@ -118,16 +119,39 @@ fn find(t: &Tree, path: &[&str]) -> usize {
     cur
 }
 
+/// 書き写さずに開く
+fn plain(path: &Path) -> Session {
+    let (s, failed) = Session::open(
+        path,
+        &mut OpenOptions {
+            copy_at: None,
+            utc_offset: 0,
+            temp_file: &mut || unreachable!("書き写さない"),
+        },
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert!(failed.is_none());
+    s
+}
+
+fn src<'a>(pkg: &'a Path, assets: &'a [Asset]) -> Source<'a> {
+    Source {
+        file: pkg,
+        raw: false,
+        assets,
+    }
+}
+
 fn run(
-    pkg: &Path,
-    assets: &[Asset],
+    session: &Session,
     items: &[extract::Item],
     dest: &Path,
     options: Options,
 ) -> extract::Summary {
     extract::extract(
-        pkg,
-        assets,
+        session,
         items,
         dest,
         options,
@@ -188,11 +212,11 @@ fn 読み込んで索引を作る() {
 fn すべてを展開する_meta_なし() {
     let w = Work::new("all");
     let pkg = w.package(&sample());
-    let assets = scan(&pkg);
-    let t = tree::build("test", &assets);
-    let items = extract::plan(&t, ROOT, &t.nodes[ROOT].children);
+    let session = plain(&pkg);
+    let t = &session.tree;
+    let items = extract::plan(t, ROOT, &t.nodes[ROOT].children);
     let out = w.out();
-    let s = run(&pkg, &assets, &items, &out, NO_META);
+    let s = run(&session, &items, &out, NO_META);
     assert_eq!(s.written, 4);
     assert_eq!(s.missing, 0);
     assert_eq!(
@@ -220,15 +244,15 @@ fn すべてを展開する_meta_なし() {
 fn meta_も出す() {
     let w = Work::new("meta");
     let pkg = w.package(&sample());
-    let assets = scan(&pkg);
-    let t = tree::build("test", &assets);
-    let items = extract::plan(&t, ROOT, &[find(&t, &["Assets"])]);
+    let session = plain(&pkg);
+    let t = &session.tree;
+    let items = extract::plan(t, ROOT, &[find(t, &["Assets"])]);
     let out = w.out();
     let options = Options {
         include_meta: true,
         overwrite: false,
     };
-    run(&pkg, &assets, &items, &out, options);
+    run(&session, &items, &out, options);
     assert!(out.join("Assets.meta").exists());
     assert!(out.join("Assets/Chara.meta").exists());
     assert_eq!(
@@ -243,12 +267,12 @@ fn meta_も出す() {
 fn 選んだ所から下を相対で出す() {
     let w = Work::new("sub");
     let pkg = w.package(&sample());
-    let assets = scan(&pkg);
-    let t = tree::build("test", &assets);
-    let base = find(&t, &["Assets"]);
-    let items = extract::plan(&t, base, &[find(&t, &["Assets", "Chara"])]);
+    let session = plain(&pkg);
+    let t = &session.tree;
+    let base = find(t, &["Assets"]);
+    let items = extract::plan(t, base, &[find(t, &["Assets", "Chara"])]);
     let out = w.out();
-    let s = run(&pkg, &assets, &items, &out, NO_META);
+    let s = run(&session, &items, &out, NO_META);
     assert_eq!(s.written, 3);
     assert!(out.join("Chara/Tex/face.png").exists());
     assert!(out.join("Chara/body.fbx").exists());
@@ -270,19 +294,19 @@ fn 下に無いものは選べない() {
 fn 既にあるものは確認して飛ばす() {
     let w = Work::new("conflict");
     let pkg = w.package(&sample());
-    let assets = scan(&pkg);
-    let t = tree::build("test", &assets);
-    let base = find(&t, &["Assets"]);
-    let items = extract::plan(&t, base, &[find(&t, &["Assets", "readme.txt"])]);
+    let session = plain(&pkg);
+    let t = &session.tree;
+    let base = find(t, &["Assets"]);
+    let items = extract::plan(t, base, &[find(t, &["Assets", "readme.txt"])]);
     let out = w.out();
     fs::create_dir_all(&out).unwrap();
     fs::write(out.join("readme.txt"), "old").unwrap();
     assert_eq!(
-        extract::conflicts(&items, &assets, &out, false),
+        extract::conflicts(&items, &session, &out, false),
         [out.join("readme.txt")]
     );
 
-    let s = run(&pkg, &assets, &items, &out, NO_META);
+    let s = run(&session, &items, &out, NO_META);
     assert_eq!((s.written, s.skipped), (0, 1));
     assert_eq!(fs::read_to_string(out.join("readme.txt")).unwrap(), "old");
 
@@ -290,7 +314,7 @@ fn 既にあるものは確認して飛ばす() {
         include_meta: false,
         overwrite: true,
     };
-    let s = run(&pkg, &assets, &items, &out, overwrite);
+    let s = run(&session, &items, &out, overwrite);
     assert_eq!((s.written, s.skipped), (1, 0));
     assert_eq!(fs::read_to_string(out.join("readme.txt")).unwrap(), "hello");
 }
@@ -324,10 +348,11 @@ fn bzip2_で固めたものも読める() {
     fs::write(&path, bz.finish().unwrap()).unwrap();
     let assets = scan(&path);
     assert_eq!(assets.len(), 7);
-    let t = tree::build("bz", &assets);
-    let items = extract::plan(&t, ROOT, &t.nodes[ROOT].children);
+    let session = plain(&path);
+    let t = &session.tree;
+    let items = extract::plan(t, ROOT, &t.nodes[ROOT].children);
     let out = w.out();
-    let s = run(&path, &assets, &items, &out, NO_META);
+    let s = run(&session, &items, &out, NO_META);
     assert_eq!(s.written, 4);
     assert_eq!(fs::read(out.join("Assets/readme.txt")).unwrap(), b"hello");
 }
@@ -356,9 +381,11 @@ fn プレビューのために1つだけ読む() {
     use uptb_core::preview::{self, Content};
     let w = Work::new("preview");
     let pkg = w.package(&sample());
+    let assets = scan(&pkg);
+    let pkg = src(&pkg, &assets);
     let no = AtomicBool::new(false);
     assert_eq!(
-        preview::load(&pkg, "eeee", "readme.txt", 5, &no, &|_| None).unwrap(),
+        preview::load(pkg, "eeee", "readme.txt", 5, &no, &|_| None).unwrap(),
         Content::Text {
             text: "hello".into(),
             truncated: false
@@ -366,7 +393,7 @@ fn プレビューのために1つだけ読む() {
     );
     // 画像はそのまま（幅と高さは、読めなければ None）
     assert_eq!(
-        preview::load(&pkg, "dddd", "face.png", 8, &no, &|_| None).unwrap(),
+        preview::load(pkg, "dddd", "face.png", 8, &no, &|_| None).unwrap(),
         Content::Image {
             mime: "image/png",
             bytes: b"PNG-face".to_vec(),
@@ -375,17 +402,17 @@ fn プレビューのために1つだけ読む() {
     );
     // 3D モデルは、ここでは読まない（画面が描くときに read_model で読む）
     assert_eq!(
-        preview::load(&pkg, "cccc", "body.fbx", 3, &no, &|_| None).unwrap(),
+        preview::load(pkg, "cccc", "body.fbx", 3, &no, &|_| None).unwrap(),
         Content::Model { format: "fbx" }
     );
     assert_eq!(
-        preview::read_model(&pkg, "cccc", &no).unwrap(),
+        preview::read_model(pkg, "cccc", &no).unwrap(),
         Some(b"FBX".to_vec())
     );
-    assert_eq!(preview::read_model(&pkg, "zzzz", &no).unwrap(), None);
+    assert_eq!(preview::read_model(pkg, "zzzz", &no).unwrap(), None);
     assert_eq!(
         preview::load(
-            &pkg,
+            pkg,
             "cccc",
             "body.fbx",
             preview::MODEL_LIMIT + 1,
@@ -398,12 +425,12 @@ fn プレビューのために1つだけ読む() {
         }
     );
     assert_eq!(
-        preview::load(&pkg, "zzzz", "none.txt", 1, &no, &|_| None).unwrap(),
+        preview::load(pkg, "zzzz", "none.txt", 1, &no, &|_| None).unwrap(),
         Content::Missing
     );
     assert!(matches!(
         preview::load(
-            &pkg,
+            pkg,
             "eeee",
             "readme.txt",
             5,
@@ -415,7 +442,9 @@ fn プレビューのために1つだけ読む() {
 
     // Prefab は構成とテキストを返す。スクリプトの名前は name_of で引く
     let prefab = "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 4}\n  - component: {fileID: 114}\n  m_Name: Chair\n  m_IsActive: 1\n--- !u!4 &4\nTransform:\n  m_GameObject: {fileID: 1}\n  m_Father: {fileID: 0}\n--- !u!114 &114\nMonoBehaviour:\n  m_GameObject: {fileID: 1}\n  m_Script: {fileID: 11500000, guid: 5555, type: 3}\n";
-    let pkg = w.package(&[f("pppp", "Assets/Chair.prefab", prefab.as_bytes())]);
+    let chair = w.package(&[f("pppp", "Assets/Chair.prefab", prefab.as_bytes())]);
+    let chair_assets = scan(&chair);
+    let pkg = src(&chair, &chair_assets);
     let name_of = |g: &str| (g == "5555").then(|| "Spin.cs".to_owned());
     let size = prefab.len() as u64;
     let Content::Outline {
@@ -423,7 +452,7 @@ fn プレビューのために1つだけ読む() {
         text,
         truncated,
         shapes,
-    } = preview::load(&pkg, "pppp", "Chair.prefab", size, &no, &name_of).unwrap()
+    } = preview::load(pkg, "pppp", "Chair.prefab", size, &no, &name_of).unwrap()
     else {
         panic!("構成になっていない");
     };
@@ -449,6 +478,8 @@ fn prefab_を_3d_用に組み立てる() {
     specs.push(f("pppp", "Assets/Box.prefab", prefab.as_bytes()));
     specs.push(f("abab", "Assets/Red.mat", red.as_bytes()));
     let pkg = w.package(&specs);
+    let assets = scan(&pkg);
+    let pkg = src(&pkg, &assets);
     struct Files(usize, usize);
     impl scene::Index for Files {
         fn file(&self, g: &str) -> Option<(String, u64)> {
@@ -466,7 +497,7 @@ fn prefab_を_3d_用に組み立てる() {
     }
     let index = Files(prefab.len(), red.len());
     let no = AtomicBool::new(false);
-    let s = scene::assemble(&pkg, "pppp", &index, &no).unwrap().unwrap();
+    let s = scene::assemble(pkg, "pppp", &index, &no).unwrap().unwrap();
     assert_eq!(s.nodes.len(), 2);
     assert_eq!(
         s.nodes[0].shape,
@@ -481,7 +512,7 @@ fn prefab_を_3d_用に組み立てる() {
     assert_eq!(s.textures[0].mime, "image/png");
     assert_eq!(s.textures[0].bytes, b"PNG-face");
     // fbx を1つ置いたもの
-    let m = scene::assemble_model(&pkg, "cccc", &index, &no).unwrap();
+    let m = scene::assemble_model(pkg, "cccc", &index, &no).unwrap();
     assert_eq!(m.nodes.len(), 1);
     assert_eq!(m.assets[0].bytes, b"FBX");
     assert_eq!(s.nodes[0].local.position, [1.0, 0.0, 0.0]);
@@ -494,21 +525,18 @@ fn prefab_を_3d_用に組み立てる() {
     assert_eq!(s.assets[0].bytes, b"FBX");
     assert_eq!(s.assets[0].format, "fbx");
     // 構成のプレビューは、形の数を返す（3D の切り替えを出すため）
-    let Content::Outline { shapes, .. } = preview::load(
-        &pkg,
-        "pppp",
-        "Box.prefab",
-        prefab.len() as u64,
-        &no,
-        &|_| None,
-    )
-    .unwrap() else {
+    let Content::Outline { shapes, .. } =
+        preview::load(pkg, "pppp", "Box.prefab", prefab.len() as u64, &no, &|_| {
+            None
+        })
+        .unwrap()
+    else {
         panic!("構成になっていない");
     };
     assert_eq!(shapes, 2);
     // 中止できる
     assert!(matches!(
-        scene::assemble(&pkg, "pppp", &index, &AtomicBool::new(true)),
+        scene::assemble(pkg, "pppp", &index, &AtomicBool::new(true)),
         Err(Error::Cancelled)
     ));
 }

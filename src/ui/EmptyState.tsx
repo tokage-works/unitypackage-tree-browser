@@ -8,7 +8,7 @@ export function EmptyState({ starting, onEvent }: { starting: boolean; onEvent: 
         <p className="empty__lead">読み込んでいます…</p>
       ) : (
         <>
-          <p className="empty__lead">unitypackage をこのウィンドウにドロップしてください</p>
+          <p className="empty__lead">unitypackage か zip をこのウィンドウにドロップしてください</p>
           <button type="button" className="button is-primary" onClick={() => onEvent({ type: "openClicked" })}>
             ファイルを選んで開く
           </button>

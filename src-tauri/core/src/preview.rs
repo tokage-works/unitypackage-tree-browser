@@ -9,12 +9,11 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{Error, Result};
 use crate::outline::{self, Outline};
-use crate::reader::{self, Part, map_read_error, split_member};
+use crate::reader::{self, Part, Source, map_read_error, split_member};
 use crate::scene::{self, Parts};
 
 /// そのまま見せる画像の大きさの上限
@@ -174,12 +173,21 @@ pub enum Content {
 /// `guid` のファイル（`asset`）の先頭 `limit` バイトを読む。見つからなければ None。
 /// 2つ目は、`limit` で切ったか
 pub fn read_asset(
-    package: &Path,
+    src: Source,
     guid: &str,
     limit: u64,
     cancel: &AtomicBool,
 ) -> Result<Option<(Vec<u8>, bool)>> {
-    let reader::Opened { mut archive, .. } = reader::open(package)?;
+    if src.raw {
+        return match src.position(guid, Part::Asset) {
+            Some((at, size)) => Ok(Some((
+                reader::read_at(src.file, at, size, limit)?,
+                size > limit,
+            ))),
+            None => Ok(None),
+        };
+    }
+    let reader::Opened { mut archive, .. } = reader::open(src.file)?;
     let entries = archive.entries().map_err(map_read_error)?;
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
@@ -206,7 +214,7 @@ pub fn read_asset(
 
 /// `wants`（GUID → 中身を読む上限）のファイルと .meta を、1回通して読む。上限を超えるものは読まない
 pub fn read_parts(
-    package: &Path,
+    src: Source,
     wants: &HashMap<String, u64>,
     cancel: &AtomicBool,
 ) -> Result<HashMap<String, Parts>> {
@@ -214,7 +222,30 @@ pub fn read_parts(
     if wants.is_empty() {
         return Ok(out);
     }
-    let reader::Opened { mut archive, .. } = reader::open(package)?;
+    if src.raw {
+        for (g, &limit) in wants {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            for (part, limit) in [(Part::Asset, limit), (Part::Meta, META_LIMIT)] {
+                let Some((at, size)) = src.position(g, part) else {
+                    continue;
+                };
+                if size > limit {
+                    continue;
+                }
+                let bytes = reader::read_at(src.file, at, size, limit)?;
+                let p = out.entry(g.clone()).or_default();
+                if part == Part::Asset {
+                    p.asset = Some(bytes);
+                } else {
+                    p.meta = Some(bytes);
+                }
+            }
+        }
+        return Ok(out);
+    }
+    let reader::Opened { mut archive, .. } = reader::open(src.file)?;
     for entry in archive.entries().map_err(map_read_error)? {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -252,19 +283,48 @@ pub fn read_parts(
     Ok(out)
 }
 
-/// パッケージ `package` の中の `guid` のファイル（名前 `name`、大きさ `size`）を、プレビュー向けに読む。
+/// 先頭を読む方法：上限を受け、先頭のバイト列と「上限で切ったか」を返す。見つからなければ None
+pub type ReadHead<'a> = &'a mut dyn FnMut(u64) -> Result<Option<(Vec<u8>, bool)>>;
+
+/// パッケージ `src` の中の `guid` のファイル（名前 `name`、大きさ `size`）を、プレビュー向けに読む。
 /// `name_of` は、GUID からパッケージの中のファイル名を引く（シーン・Prefab の中のスクリプトの名前に使う）
 pub fn load(
-    package: &Path,
+    src: Source,
     guid: &str,
     name: &str,
     size: u64,
     cancel: &AtomicBool,
     name_of: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Content> {
-    match plan(name) {
-        Plan::Outline if size <= OUTLINE_LIMIT => {
-            let Some((bytes, _)) = read_asset(package, guid, OUTLINE_LIMIT, cancel)? else {
+    load_with(
+        &mut |limit| read_asset(src, guid, limit, cancel),
+        name,
+        size,
+        Some(name_of),
+    )
+}
+
+/// zip の項目など、パッケージの外のファイルをプレビュー向けに読む。
+/// 画像とテキストだけを読み、シーン・Prefab の構成や 3D モデルは扱わない
+pub fn load_plain(read: ReadHead, name: &str, size: u64) -> Result<Content> {
+    load_with(read, name, size, None)
+}
+
+/// GUID からパッケージの中のパスを引く
+type NameOf<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// `name_of` が None なら、構成と 3D を扱わない（テキストとして読む）
+fn load_with(read: ReadHead, name: &str, size: u64, name_of: Option<NameOf>) -> Result<Content> {
+    let sniff = |read: ReadHead| -> Result<Content> {
+        let Some((bytes, truncated)) = read(TEXT_LIMIT)? else {
+            return Ok(Content::Missing);
+        };
+        Ok(decode_text(&bytes, truncated)
+            .map_or(Content::Binary, |text| Content::Text { text, truncated }))
+    };
+    match (plan(name), name_of) {
+        (Plan::Outline, Some(name_of)) if size <= OUTLINE_LIMIT => {
+            let Some((bytes, _)) = read(OUTLINE_LIMIT)? else {
                 return Ok(Content::Missing);
             };
             let Some(text) = decode_text(&bytes, false) else {
@@ -284,15 +344,18 @@ pub fn load(
                 None => Content::Text { text, truncated },
             })
         }
-        Plan::Outline => sniff(package, guid, cancel),
-        Plan::Model(_) if size > MODEL_LIMIT => Ok(Content::TooLarge { limit: MODEL_LIMIT }),
-        Plan::Model(format) => Ok(Content::Model { format }),
-        Plan::Skip => Ok(Content::Unsupported),
-        Plan::Image(mime) => {
+        (Plan::Outline, _) => sniff(read),
+        (Plan::Model(_), None) => Ok(Content::Unsupported),
+        (Plan::Model(_), Some(_)) if size > MODEL_LIMIT => {
+            Ok(Content::TooLarge { limit: MODEL_LIMIT })
+        }
+        (Plan::Model(format), Some(_)) => Ok(Content::Model { format }),
+        (Plan::Skip, _) => Ok(Content::Unsupported),
+        (Plan::Image(mime), _) => {
             if size > IMAGE_LIMIT {
                 return Ok(Content::TooLarge { limit: IMAGE_LIMIT });
             }
-            let Some((bytes, _)) = read_asset(package, guid, IMAGE_LIMIT, cancel)? else {
+            let Some((bytes, _)) = read(IMAGE_LIMIT)? else {
                 return Ok(Content::Missing);
             };
             let size = imagesize::blob_size(&bytes)
@@ -300,13 +363,13 @@ pub fn load(
                 .and_then(|s| Some((u32::try_from(s.width).ok()?, u32::try_from(s.height).ok()?)));
             Ok(Content::Image { mime, bytes, size })
         }
-        Plan::Decode => {
+        (Plan::Decode, _) => {
             if size > DECODE_LIMIT {
                 return Ok(Content::TooLarge {
                     limit: DECODE_LIMIT,
                 });
             }
-            let Some((bytes, _)) = read_asset(package, guid, DECODE_LIMIT, cancel)? else {
+            let Some((bytes, _)) = read(DECODE_LIMIT)? else {
                 return Ok(Content::Missing);
             };
             Ok(
@@ -317,24 +380,14 @@ pub fn load(
                 }),
             )
         }
-        Plan::Sniff => sniff(package, guid, cancel),
+        (Plan::Sniff, _) => sniff(read),
     }
 }
 
 /// 3D モデルの中身を読む（[`MODEL_LIMIT`] まで）。見つからなければ None
-pub fn read_model(package: &Path, guid: &str, cancel: &AtomicBool) -> Result<Option<Vec<u8>>> {
-    Ok(read_asset(package, guid, MODEL_LIMIT, cancel)?.map(|(bytes, _)| bytes))
+pub fn read_model(src: Source, guid: &str, cancel: &AtomicBool) -> Result<Option<Vec<u8>>> {
+    Ok(read_asset(src, guid, MODEL_LIMIT, cancel)?.map(|(bytes, _)| bytes))
 }
-
-/// 先頭を読み、テキストなら文字にする
-fn sniff(package: &Path, guid: &str, cancel: &AtomicBool) -> Result<Content> {
-    let Some((bytes, truncated)) = read_asset(package, guid, TEXT_LIMIT, cancel)? else {
-        return Ok(Content::Missing);
-    };
-    Ok(decode_text(&bytes, truncated)
-        .map_or(Content::Binary, |text| Content::Text { text, truncated }))
-}
-
 /// 先頭の `limit` バイトまでにする（文字の途中では切らない）。2つ目は、切ったか
 fn head(mut text: String, limit: usize) -> (String, bool) {
     if text.len() <= limit {

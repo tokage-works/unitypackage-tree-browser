@@ -20,6 +20,11 @@ Explzhのように、そのままエクスプローラー風で表示、DnDで�
 - unitypackage の読み書きは `src-tauri/core`（Tauri に依存しない。`npm run test:rust` で試す）。gzip は途中から読めないので、開くときは索引だけを作り、展開のたびに頭から読み直す（1GB で読み込み 0.6 秒、全展開 6 秒）
 - プレビューは、展開などの処理（Job）とは別に動く。選んでから 150ms 待って読み（待ちは状態機械の previewTimer）、次の依頼が来たら読みかけを中止する。読み方は拡張子で決める（`core/src/preview.rs`）。Prefab・シーンの構成は、YAML を丸ごと解釈せず Unity が書く決まった形の行だけを読む（`core/src/outline.rs`）。fbx・obj は three.js で描く（`src/ui/ModelView.tsx`。選んだときにだけ読み込む）。Prefab・シーンの 3D は、Rust が形の置き場所を集め（`core/src/scene.rs`）、使う fbx・obj と入れ子の Prefab を .meta とまとめて読み、preview_scene で1つのバイト列（見出しの JSON ＋中身）にして渡す。画面が組み立てる（`src/ui/scene3d.ts`。Unity の座標は x を反転して当てる）。入れ子の中の番号は `(入れ子の番号 ^ 元の番号) & i64::MAX`。fbx・obj を1つ見せるときも、preview_model がそれ1つを置いたシーンとして渡す。fbx の中のオブジェクトは .meta の名前の表で引くが、Unity 2019.1 以降は表が空のことが多く、根元（`-8679921383154817045` など決まった番号）しか引けない
 - 3D の色は .mat の色・メインのテクスチャ・透け方・`_Cull` だけを読む（`core/src/material.rs`。シェーダーは再現しない）。fbx・obj の中の材質は、.meta の `externalObjects`、無ければ同じ名前の .mat（モデルに近いフォルダのもの）。テクスチャは png・jpg などはそのまま、tga は png に直してシーンのバイト列に入れ、画面が `createImageBitmap` で読む（CSP に blob: を足さないため）。fbx が指すテクスチャのファイルは読みに行かない。Quad・Plane だけは裏から見ても消えないよう両面を描く
+- zip も開く（BOOTH の配布に多いため）。zip の中のフォルダーとファイルを1つのツリーに出し、中の unitypackage は `Kind::Package` のノード（画面では `dir: true` ＋ `package`）にする。開くと `open_inner` が中身のノードを続きの番号で足し（`Tree::graft`）、画面は `pkg.ts` の `graft` でつなぐ。ノードの出どころは `Origin::{None, Asset{pkg,index}, Entry}`。GUID はパッケージごとに別なので、プレビューの参照（`SceneIndex`・`file_index`）は同じ `pkg` の中だけで引く。unitypackage が1つだけの zip は、開いたときに中まで開く
+  - zip の中の unitypackage 以外は、プレビュー（画像・テキスト）と取り出しまで。Prefab の構成・3D は出さない。unitypackage のノードを取り出すと `.unitypackage` のファイルのまま出す（基準のノードのときだけ中身を出す）
+  - 名前は UTF-8 として正しければ UTF-8、違えば Shift_JIS。zip かどうかは先頭のバイトで決める。パスワード付きは読まない。zip の crate は C のコードを入れない機能だけ（deflate・deflate64・bzip2）
+  - 解いた tar を一時フォルダー（`<プロセス番号>\packages\`）に書き、中身の位置を覚えて、プレビューと展開はそこから読む。zip の中の unitypackage は必ず（gzip を頭から読み直すと zip も読み直すため）、直接開いた unitypackage は 256 MiB 以上で空きが大きさ×4＋1GB あるときだけ（書けなければ今の方式に戻る）。パッケージを閉じたら消す（`session::Loaded` の Drop）
+  - 右クリックメニューは `.unitypackage` と `.zip` を別に切り替える。`.zip` は既定では登録しない
 - `pathname` の `..`・絶対パスは展開しない。Windows で使えない文字・名前は置き換える（`core/src/sanitize.rs`）
 - エクスプローラーへのドラッグは、選んだものを `%TEMP%\unitypackage-tree-browser\<プロセス番号>\drag\` に書き出してから、`SHCreateDataObject` ＋ `SHDoDragDrop` で始める。書き出している間にボタンが離されたら始めない。一時フォルダは次の起動時に消す
 - 画面は Root（`src/app/`）の状態機械が唯一の仲介役。View は props を描き、操作を親へ上げるだけ

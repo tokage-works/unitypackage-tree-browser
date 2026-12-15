@@ -11,8 +11,10 @@ import type {
   ExtractOutcome,
   ExtractRequest,
   FileKind,
+  InnerDto,
   Link,
   ShellMenu,
+  ShellMenuTarget,
   PackageDto,
   PreviewContent,
   PreviewDto,
@@ -33,6 +35,8 @@ export const api = {
   getContext: () => call<Context>("get_context"),
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
   openPackage: (path: string) => call<PackageDto>("open_package", { path }),
+  /** zip の中の unitypackage を開く */
+  openInner: (packageId: number, id: number) => call<InnerDto>("open_inner", { packageId, id }),
   cancelJob: () => call<void>("cancel_job"),
   extract: (request: ExtractRequest) => call<ExtractOutcome>("extract", { request }),
   startDrag: (request: DragRequest) => call<DragOutcome>("start_drag", { request }),
@@ -54,7 +58,8 @@ export const api = {
   pickDest: (current: string) => call<string | null>("pick_dest", { current }),
   applyUpdate: () => call<void>("apply_update"),
   shellMenuStatus: () => call<ShellMenu>("shell_menu_status"),
-  setShellMenu: (enabled: boolean) => call<ShellMenu>("set_shell_menu", { enabled }),
+  setShellMenu: (target: ShellMenuTarget, enabled: boolean) =>
+    call<ShellMenu>("set_shell_menu", { target, enabled }),
   quit: () => call<void>("quit"),
 };
 

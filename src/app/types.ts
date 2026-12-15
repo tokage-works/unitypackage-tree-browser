@@ -17,14 +17,20 @@ export interface BuildInfo {
   dirty: boolean;
 }
 
-/** エクスプローラーの右クリックのメニューへの登録 */
-export interface ShellMenu {
+/** エクスプローラーの右クリックのメニューへの登録（1つの種類のぶん） */
+export interface ShellMenuItem {
   /** 登録されている exe。無ければ null */
   registered: string | null;
   /** 登録が、この exe を指している */
   pointsHere: boolean;
   thisExe: string;
 }
+
+/** 右クリックのメニューを出す種類 */
+export type ShellMenuTarget = "unitypackage" | "zip";
+
+/** エクスプローラーの右クリックのメニューへの登録（.unitypackage と .zip） */
+export type ShellMenu = Record<ShellMenuTarget, ShellMenuItem>;
 
 export interface Context {
   version: string;
@@ -49,7 +55,15 @@ export interface NodeDto {
   preview: boolean;
   /** UNIX 時刻の秒。無ければ 0 */
   mtime: number;
+  /** zip の中の unitypackage（dir は true。中へ入ると開く） */
+  package: boolean;
+  /** package のとき、中を開いてある */
+  loaded: boolean;
+  /** zip のパスワード付きの項目 */
+  encrypted: boolean;
 }
+
+export type Issues = { unsafePaths: number; duplicates: number; noPathname: number };
 
 export interface PackageDto {
   id: number;
@@ -57,7 +71,18 @@ export interface PackageDto {
   name: string;
   size: number;
   nodes: NodeDto[];
-  issues: { unsafePaths: number; duplicates: number; noPathname: number };
+  issues: Issues;
+  /** 開いたものが zip */
+  zip: boolean;
+  notices: { kind: "info" | "error"; text: string }[];
+}
+
+/** zip の中の unitypackage を開いたときに足すノード（番号は start から続く） */
+export interface InnerDto {
+  node: number;
+  start: number;
+  nodes: NodeDto[];
+  issues: Issues;
 }
 
 export interface Progress {

@@ -50,6 +50,12 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
         (e) => dispatch({ type: "openFailed", message: message(e) }),
       );
       return;
+    case "openInner":
+      api.openInner(effect.packageId, effect.id).then(
+        (inner) => dispatch({ type: "innerLoaded", inner }),
+        (e) => dispatch({ type: "innerFailed", message: message(e) }),
+      );
+      return;
     case "cancel":
       api.cancelJob().catch(failed);
       return;
@@ -126,7 +132,7 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
       );
       return;
     case "setShellMenu":
-      api.setShellMenu(effect.enabled).then(
+      api.setShellMenu(effect.target, effect.enabled).then(
         (status) => dispatch({ type: "shellMenuLoaded", status }),
         (e) => dispatch({ type: "shellMenuFailed", message: message(e) }),
       );

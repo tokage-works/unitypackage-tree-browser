@@ -11,13 +11,13 @@
 //! - 入れ子の中のオブジェクトの番号は `(入れ子の番号 ^ 元の番号) & i64::MAX`（Unity の決まり）
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use crate::error::Result;
 use crate::material::{self, Alpha, Side};
 use crate::outline::{Doc, documents, file_id, guid, scalar};
 use crate::preview::{self, DECODE_LIMIT, IMAGE_LIMIT, MODEL_LIMIT, OUTLINE_LIMIT, Plan};
+use crate::reader::Source as Package;
 
 /// 1つのシーン・Prefab のために読むモデルの合計の上限
 pub const SCENE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -678,7 +678,7 @@ fn is_mat(index: &dyn Index, guid: &str) -> bool {
 /// パッケージの中のシーン・Prefab（`guid`）を、3D で見せるために組み立てる。
 /// 形を持つものが無ければ None
 pub fn assemble(
-    package: &Path,
+    package: Package,
     guid: &str,
     index: &dyn Index,
     cancel: &AtomicBool,
@@ -696,7 +696,7 @@ pub fn assemble(
 
 /// パッケージの中の fbx・obj（`guid`）を1つ置いたシーンを組み立てる（材質を .mat から探すため）
 pub fn assemble_model(
-    package: &Path,
+    package: Package,
     guid: &str,
     index: &dyn Index,
     cancel: &AtomicBool,

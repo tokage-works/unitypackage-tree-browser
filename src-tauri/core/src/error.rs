@@ -7,6 +7,15 @@ pub enum Error {
     /// gzip・tar として読めない、または unitypackage の形をしていない
     #[error("unitypackage として読めません")]
     NotPackage,
+    /// zip として読めない（壊れている）
+    #[error("zip として読めません")]
+    BrokenZip,
+    /// パスワード付きの zip の項目
+    #[error("パスワード付きの項目です")]
+    Encrypted,
+    /// 対応していない圧縮方式の zip の項目
+    #[error("対応していない圧縮方式です")]
+    Unsupported,
     #[error("中止しました")]
     Cancelled,
 }
@@ -23,6 +32,9 @@ impl Error {
                 _ => "io",
             },
             Error::NotPackage => "not_package",
+            Error::BrokenZip => "broken_zip",
+            Error::Encrypted => "encrypted",
+            Error::Unsupported => "unsupported",
             Error::Cancelled => "cancelled",
         }
     }

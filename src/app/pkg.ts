@@ -1,6 +1,6 @@
 // 開いたパッケージのツリーを、画面で引きやすい形にする（純粋な関数だけ）
 
-import type { NodeDto, PackageDto } from "./types";
+import type { InnerDto, NodeDto, PackageDto } from "./types";
 
 export const ROOT = 0;
 
@@ -13,6 +13,8 @@ export interface Pkg {
   /** 子の番号。フォルダが先、名前の順 */
   children: number[][];
   issues: PackageDto["issues"];
+  /** 開いたものが zip */
+  zip: boolean;
 }
 
 /** 名前の比べ方。エクスプローラーと同じく、数字は数として並べ、大文字小文字は区別しない */
@@ -34,7 +36,51 @@ export function toPkg(dto: PackageDto): Pkg {
   });
   const cmp = byKindThenName(dto.nodes);
   for (const c of children) c.sort(cmp);
-  return { id: dto.id, path: dto.path, name: dto.name, size: dto.size, nodes: dto.nodes, children, issues: dto.issues };
+  return {
+    id: dto.id,
+    path: dto.path,
+    name: dto.name,
+    size: dto.size,
+    nodes: dto.nodes,
+    children,
+    issues: dto.issues,
+    zip: dto.zip,
+  };
+}
+
+/** zip の中の unitypackage を開いて足したノードをつなぐ。番号が合わなければ null */
+export function graft(pkg: Pkg, inner: InnerDto): Pkg | null {
+  if (inner.start !== pkg.nodes.length || !pkg.nodes[inner.node]?.package) return null;
+  const nodes = [...pkg.nodes, ...inner.nodes];
+  nodes[inner.node] = { ...nodes[inner.node], loaded: true };
+  const children = [...pkg.children, ...inner.nodes.map(() => [] as number[])];
+  const touched = new Set<number>();
+  inner.nodes.forEach((n, k) => {
+    const i = inner.start + k;
+    if (n.parent < 0 || n.parent >= nodes.length) return;
+    if (!touched.has(n.parent)) {
+      children[n.parent] = [...children[n.parent]];
+      touched.add(n.parent);
+    }
+    children[n.parent].push(i);
+  });
+  const cmp = byKindThenName(nodes);
+  for (const p of touched) children[p].sort(cmp);
+  return { ...pkg, nodes, children };
+}
+
+/** `id` を含む、いちばん近い zip の中の unitypackage のノード。無ければ null */
+export function packageRoot(pkg: Pkg, id: number): number | null {
+  for (let cur = id; cur >= 0 && cur < pkg.nodes.length; cur = pkg.nodes[cur].parent) {
+    if (pkg.nodes[cur].package) return cur;
+  }
+  return null;
+}
+
+/** 開いていない、zip の中の unitypackage のノードか */
+export function isUnloaded(pkg: Pkg, id: number): boolean {
+  const n = pkg.nodes[id];
+  return !!n && n.package && !n.loaded;
 }
 
 /** 根から `id` までの番号（根と `id` を含む） */
@@ -69,13 +115,14 @@ export function descendants(pkg: Pkg, id: number): number[] {
   return out;
 }
 
-/** アイコンと種類名を引くためのキー。フォルダは空、拡張子の無いファイルは `.` */
+/** アイコンと種類名を引くためのキー。フォルダは空、拡張子の無いファイルは `.`。zip の中の unitypackage は `.unitypackage` */
 export function kindKey(node: NodeDto): string {
+  if (node.package) return ".unitypackage";
   return node.dir ? "" : extOf(node.name) || ".";
 }
 
 /** パッケージに出てくるキー（フォルダを表す空文字を含む） */
-export function kindKeys(pkg: Pkg): string[] {
+export function kindKeys(pkg: Pkg | { nodes: NodeDto[] }): string[] {
   const set = new Set<string>([""]);
   for (const n of pkg.nodes) set.add(kindKey(n));
   return [...set];

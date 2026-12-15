@@ -4,8 +4,9 @@
 // 結果の画面写真は out/check/ に書く。エクスプローラーへ落とすところはボタンを押したままの操作が要るので、ここでは確かめない
 // （ドラッグの前の書き出しまでを確かめる）。
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { crc32 } from "node:zlib";
 import { join, resolve } from "node:path";
 import { connectPage } from "./cdp.mjs";
 import { closeWindow, SW_SHOWNOACTIVATE, startHidden, windowTitle } from "./hidden-desktop.mjs";
@@ -26,6 +27,74 @@ if (made.status !== 0) {
   console.error("合成のパッケージを作れませんでした。先に npm run check を通してください", made.stderr);
   process.exit(2);
 }
+const small = join(work, "small.unitypackage");
+spawnSync(join(target, "release", "examples", "make_sample.exe"), [small, "1", "10"], { encoding: "utf8" });
+
+/** 無圧縮の zip を組む。name はバイト列も受ける（UTF-8 の印を付けず、Shift_JIS の名前を試す） */
+function writeZip(path, entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  // 2024-02-29 12:34:56（DOS の日時）
+  const time = (12 << 11) | (34 << 5) | (56 >> 1);
+  const date = ((2024 - 1980) << 9) | (2 << 5) | 29;
+  for (const { name, data } of entries) {
+    const raw = typeof name === "string" ? Buffer.from(name, "utf8") : name;
+    const utf8 = typeof name === "string" && /[^\x00-\x7f]/.test(name);
+    const crc = crc32(data);
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0);
+    head.writeUInt16LE(20, 4);
+    head.writeUInt16LE(utf8 ? 0x800 : 0, 6);
+    head.writeUInt16LE(0, 8);
+    head.writeUInt16LE(time, 10);
+    head.writeUInt16LE(date, 12);
+    head.writeUInt32LE(crc, 14);
+    head.writeUInt32LE(data.length, 18);
+    head.writeUInt32LE(data.length, 22);
+    head.writeUInt16LE(raw.length, 26);
+    locals.push(head, raw, data);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(20, 4);
+    dir.writeUInt16LE(20, 6);
+    dir.writeUInt16LE(utf8 ? 0x800 : 0, 8);
+    dir.writeUInt16LE(0, 10);
+    dir.writeUInt16LE(time, 12);
+    dir.writeUInt16LE(date, 14);
+    dir.writeUInt32LE(crc, 16);
+    dir.writeUInt32LE(data.length, 20);
+    dir.writeUInt32LE(data.length, 24);
+    dir.writeUInt16LE(raw.length, 28);
+    dir.writeUInt32LE(offset, 42);
+    centrals.push(dir, raw);
+    offset += 30 + raw.length + data.length;
+  }
+  const central = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(central.length, 12);
+  end.writeUInt32LE(offset, 16);
+  writeFileSync(path, Buffer.concat([...locals, central, end]));
+}
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+// 「説明.txt」を Shift_JIS で（日本の zip に多い形）
+const SJIS_README = Buffer.concat([Buffer.from([0x90, 0xe0, 0x96, 0xbe]), Buffer.from(".txt")]);
+const setZip = join(work, "set.zip");
+writeZip(setZip, [
+  { name: SJIS_README, data: Buffer.from("zip に入ったサンプルの説明です", "utf8") },
+  { name: "image.png", data: PNG },
+  { name: "Sample/sample.unitypackage", data: readFileSync(pkg) },
+  { name: "Sample/small.unitypackage", data: readFileSync(small) },
+]);
+const oneZip = join(work, "one.zip");
+writeZip(oneZip, [{ name: "small/small.unitypackage", data: readFileSync(small) }]);
+
 const out = join(work, "out");
 const outDir = resolve("out/check");
 mkdirSync(outDir, { recursive: true });
@@ -299,15 +368,28 @@ try {
   await dispatch({ type: "menuClicked", menu: "file" });
   await page.run("[...document.querySelectorAll('.menubar__item')].find((b) => b.textContent.startsWith('設定')).click()");
   s = await until((s) => s.modal.type === "settings" && s.modal.shellMenu !== null);
-  check(!s.modal.shellMenu.pointsHere, "設定：はじめは登録なし");
+  check(!s.modal.shellMenu.unitypackage.pointsHere && !s.modal.shellMenu.zip.pointsHere, "設定：はじめは登録なし");
+  const boxes = await page.run("document.querySelectorAll('[aria-label=設定] input[type=checkbox]').length");
+  check(boxes === 2, `設定：.unitypackage と .zip の2つ（${boxes}）`);
   await page.run("document.querySelector('[aria-label=設定] input[type=checkbox]').click()");
-  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && s.modal.shellMenu?.pointsHere);
+  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && s.modal.shellMenu?.unitypackage.pointsHere);
+  check(!s.modal.shellMenu.zip.pointsHere, "設定：.unitypackage を入れても .zip は入らない");
   const command = regCommand();
   check(command.includes("unitypackage-tree-browser.exe") && command.includes('"%1"'), "設定：登録すると、この exe と %1 のコマンドが入る");
   await page.shot(join(outDir, "7-settings.png"));
   await page.run("document.querySelector('[aria-label=設定] input[type=checkbox]').click()");
-  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && !s.modal.shellMenu?.pointsHere);
+  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && !s.modal.shellMenu?.unitypackage.pointsHere);
   check(regCommand() === "", "設定：外すとコマンドが消える");
+  const zipCommand = () => {
+    const r = spawnSync("reg", ["query", `${checkKey}\\zip\\shell\\UnityPackageTreeBrowser\\command`, "/ve"], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout : "";
+  };
+  await page.run("document.querySelectorAll('[aria-label=設定] input[type=checkbox]')[1].click()");
+  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && s.modal.shellMenu?.zip.pointsHere);
+  check(zipCommand().includes("unitypackage-tree-browser.exe"), "設定：.zip にも登録できる");
+  await page.run("document.querySelectorAll('[aria-label=設定] input[type=checkbox]')[1].click()");
+  s = await until((s) => s.modal.type === "settings" && !s.modal.busy && !s.modal.shellMenu?.zip.pointsHere);
+  check(zipCommand() === "", "設定：.zip も外せる");
   await dispatch({ type: "escapePressed" });
   spawnSync("reg", ["delete", checkKey, "/f"], { encoding: "utf8" });
 
@@ -349,6 +431,89 @@ try {
   check(existsSync(dragRoot), "2つ目を起動しても、1つ目の一時フォルダーは消さない");
   closeWindow(second);
   await sleep(1000);
+
+  // zip：中のファイルと unitypackage を1つのツリーに出す
+  await dispatch({ type: "pathsDropped", paths: [setZip] });
+  s = await until((s) => s.phase === "ready" && s.pkg?.zip);
+  const zipNames = s.pkg.children[0].map((i) => s.pkg.nodes[i].name);
+  check(JSON.stringify(zipNames) === JSON.stringify(["Sample", "image.png", "説明.txt"]), `zip：一覧（Shift_JIS の名前を読む）（${zipNames.join(",")}）`);
+  check(windowTitle(pid) === "set.zip - UnityPackage Tree Browser", "zip：タイトル");
+  const zipId = (n) => s.pkg.nodes.findIndex((x) => x.name === n);
+  check(s.pkg.nodes[zipId("説明.txt")].mtime === Math.floor(new Date(2024, 1, 29, 12, 34, 56).getTime() / 1000), "zip：日時");
+  await dispatch({ type: "rowClicked", id: zipId("説明.txt"), ctrl: false, shift: false });
+  s = await until((s) => s.preview?.status === "done");
+  check(s.preview.content.kind === "text" && s.preview.content.text.includes("サンプルの説明"), "zip：テキストのプレビュー");
+  await dispatch({ type: "rowClicked", id: zipId("image.png"), ctrl: false, shift: false });
+  s = await until((s) => s.preview?.status === "done" && s.preview.id === zipId("image.png"));
+  check(s.preview.content.kind === "image", "zip：画像のプレビュー");
+  await dispatch({ type: "treeNodeClicked", id: zipId("Sample") });
+  s = await state();
+  const inner = zipId("sample.unitypackage");
+  check(s.pkg.nodes[inner].package && !s.pkg.nodes[inner].loaded, "zip：中の unitypackage は、はじめは開いていない");
+  await dispatch({ type: "rowClicked", id: inner, ctrl: false, shift: false });
+  await sleep(100);
+  check((await text(".preview")).includes("ダブルクリックで中を開きます"), "zip：unitypackage を選ぶと開き方を案内する");
+  await page.shot(join(outDir, "12-zip.png"));
+
+  // 中の unitypackage を開く：解いた tar を一時フォルダーに書き、中へ移る
+  await dispatch({ type: "rowDoubleClicked", id: inner });
+  s = await until((s) => s.phase === "ready" && s.pkg.nodes[inner].loaded);
+  check(s.pkg.nodes[s.folder].name === "Sample" && s.folder !== zipId("Sample"), `zip：開いて Assets/Sample へ移る（${s.pkg.nodes[s.folder].name}）`);
+  const tempRoot = join(work, "profile", "temp", String(pid), "packages");
+  const tars = existsSync(tempRoot) ? readdirSync(tempRoot, { recursive: true }).filter((n) => String(n).endsWith(".tar")) : [];
+  check(tars.length === 1, `zip：解いた tar を一時フォルダーに置く（${tars.length}）`);
+  const innerSample = s.folder;
+  const innerLast = s.pkg.children[innerSample].at(-1);
+  await dispatch({ type: "treeNodeClicked", id: innerLast });
+  s = await state();
+  const innerReadme = s.pkg.children[innerLast].find((i) => s.pkg.nodes[i].name === "readme.txt");
+  await dispatch({ type: "rowClicked", id: innerReadme, ctrl: false, shift: false });
+  s = await until((s) => s.preview?.status === "done" && s.preview.id === innerReadme);
+  check(s.preview.content.kind === "text" && s.preview.content.text.includes("日本語のテキスト"), "zip：中の unitypackage のプレビュー");
+  await page.shot(join(outDir, "13-zip-inner.png"));
+
+  // 中の unitypackage の中で「すべて展開」：その unitypackage の中身だけ
+  const out3 = join(work, "out3");
+  await dispatch({ type: "destChanged", text: out3 });
+  await dispatch({ type: "destCommitted" });
+  await dispatch({ type: "extractAllClicked" });
+  s = await until((s) => s.phase === "ready" && s.extracting === null && s.modal.type === "none");
+  check(
+    existsSync(join(out3, "Assets", "Sample", "Folder00")) && !existsSync(join(out3, "image.png")),
+    "zip：unitypackage の中のすべて展開は、その中身だけ",
+  );
+
+  // zip の階層で選んで展開：ファイルと、unitypackage はファイルのまま
+  const out4 = join(work, "out4");
+  await dispatch({ type: "destChanged", text: out4 });
+  await dispatch({ type: "destCommitted" });
+  await dispatch({ type: "treeNodeClicked", id: 0 });
+  s = await state();
+  const top = s.pkg.children[0];
+  await dispatch({ type: "rowClicked", id: top[0], ctrl: false, shift: false });
+  await dispatch({ type: "rowClicked", id: top.at(-1), ctrl: false, shift: true });
+  await dispatch({ type: "extractSelectedClicked" });
+  s = await until((s) => s.phase === "ready" && s.extracting === null && s.modal.type === "none");
+  const copied = join(out4, "Sample", "sample.unitypackage");
+  check(
+    existsSync(join(out4, "説明.txt")) && existsSync(join(out4, "image.png")) && existsSync(join(out4, "Sample", "small.unitypackage")),
+    `zip：選んだものを展開（${existsSync(out4) ? readdirSync(out4).join(",") : "なし"}）`,
+  );
+  check(existsSync(copied) && statSync(copied).size === statSync(pkg).size, "zip：unitypackage はファイルのまま出す");
+  check(readFileSync(join(out4, "説明.txt"), "utf8").includes("サンプルの説明"), "zip：中身");
+
+  // ツリーからのドラッグ：unitypackage の入ったフォルダーは、ファイルのまま書き出す
+  await dispatch({ type: "treeDragStarted", id: zipId("Sample") });
+  s = await until((s) => s.phase === "ready");
+  const zipDragged = readdirSync(dragRoot).some((n) => existsSync(join(dragRoot, n, "Sample", "sample.unitypackage")));
+  check(zipDragged, "zip：ドラッグの書き出しも unitypackage はファイルのまま");
+
+  // unitypackage が1つだけの zip は、開いた時点で中を出す
+  await dispatch({ type: "pathsDropped", paths: [oneZip] });
+  s = await until((s) => s.phase === "ready" && s.pkg?.name === "one.zip");
+  const onePkg = s.pkg.nodes.findIndex((n) => n.package);
+  check(s.pkg.nodes[onePkg].loaded && s.pkg.nodes[s.folder].name === "Sample", `zip：1つだけなら、はじめから中を出す（${s.pkg.nodes[s.folder].name}）`);
+  await page.shot(join(outDir, "14-zip-one.png"));
 
   // 壊れたファイル
   await dispatch({ type: "pathsDropped", paths: [join(work, "profile", "config", "nothing.unitypackage")] });

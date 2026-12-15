@@ -16,22 +16,28 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use uptb_core::extract::{self, Options};
-use uptb_core::reader::{self, Asset};
-use uptb_core::tree::{self, Kind, Tree};
+use uptb_core::session::{self, OpenOptions, Session};
+use uptb_core::tree::{self, Kind};
 
-use crate::messages::{describe_io, extract_message, open_message};
+use crate::messages::{describe_io, extract_message, inner_message, open_message};
 use crate::settings::{self, Settings};
 use crate::update::Updater;
 use crate::{log, win};
 
 pub const EVENT_PROGRESS: &str = "job-progress";
 
-/// 開いているパッケージ
+/// 開いているもの（unitypackage か zip）。中の unitypackage を開くたびに、同じ番号で差し替える
 pub struct Package {
     pub id: u64,
     pub path: PathBuf,
-    pub assets: Vec<Asset>,
-    pub tree: Tree,
+    pub session: Session,
+}
+
+impl std::ops::Deref for Package {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.session
+    }
 }
 
 pub struct AppState {
@@ -221,6 +227,12 @@ pub struct NodeDto {
     preview: bool,
     /// 更新日時（UNIX 時刻の秒。無ければ 0）
     mtime: u64,
+    /// zip の中の unitypackage（dir は true。中へ入ると開く）
+    package: bool,
+    /// package のとき、中を開いてある
+    loaded: bool,
+    /// zip のパスワード付きの項目
+    encrypted: bool,
 }
 
 #[derive(Serialize)]
@@ -238,47 +250,95 @@ pub struct PackageDto {
     path: String,
     name: String,
     size: u64,
-    /// 番号の順。0 が根（パッケージそのもの）
+    /// 番号の順。0 が根（開いたファイルそのもの）
     nodes: Vec<NodeDto>,
     issues: IssuesDto,
+    /// 開いたものが zip
+    zip: bool,
+    /// 画面に出すお知らせ（zip の中の unitypackage を開けなかった、など）
+    notices: Vec<NoticeDto>,
 }
 
-fn package_dto(p: &Package, size: u64) -> PackageDto {
-    let nodes = p
-        .tree
-        .nodes
-        .iter()
-        .map(|n| {
-            let asset = n.asset.map(|i| &p.assets[i]);
-            NodeDto {
-                parent: n.parent.map_or(-1, |x| x as i64),
-                name: n.name.clone(),
-                dir: n.kind == Kind::Dir,
-                size: n.size,
-                files: n.files,
-                guid: asset.map(|a| a.guid.clone()).unwrap_or_default(),
-                meta: asset.is_some_and(|a| a.has_meta),
-                preview: asset.is_some_and(|a| a.has_preview),
-                mtime: asset.and_then(|a| a.mtime).unwrap_or(0),
-            }
-        })
-        .collect();
-    let i = &p.tree.issues;
+#[derive(Serialize)]
+pub struct NoticeDto {
+    /// "info" か "error"
+    kind: &'static str,
+    text: String,
+}
+
+fn node_dto(s: &Session, id: usize) -> NodeDto {
+    let n = &s.tree.nodes[id];
+    let asset = s.asset(id).map(|(_, a)| a);
+    let entry = s.entry(id).and_then(|(z, i)| z.entries.get(i));
+    NodeDto {
+        parent: n.parent.map_or(-1, |x| x as i64),
+        name: n.name.clone(),
+        dir: n.kind != Kind::File,
+        size: n.size,
+        files: n.files,
+        guid: asset.map(|a| a.guid.clone()).unwrap_or_default(),
+        meta: asset.is_some_and(|a| a.has_meta),
+        preview: asset.is_some_and(|a| a.has_preview),
+        mtime: asset
+            .and_then(|a| a.mtime)
+            .or_else(|| entry.and_then(|e| e.mtime))
+            .unwrap_or(0),
+        package: n.kind == Kind::Package,
+        loaded: n.kind == Kind::Package && s.package_of(id).is_some(),
+        encrypted: entry.is_some_and(|e| e.encrypted),
+    }
+}
+
+fn issues_dto(i: &tree::Issues) -> IssuesDto {
+    IssuesDto {
+        unsafe_paths: i.unsafe_paths,
+        duplicates: i.duplicates,
+        no_pathname: i.no_pathname,
+    }
+}
+
+fn package_dto(p: &Package, size: u64, notices: Vec<NoticeDto>) -> PackageDto {
     PackageDto {
         id: p.id,
         path: p.path.display().to_string(),
         name: p.tree.nodes[tree::ROOT].name.clone(),
         size,
-        nodes,
-        issues: IssuesDto {
-            unsafe_paths: i.unsafe_paths,
-            duplicates: i.duplicates,
-            no_pathname: i.no_pathname,
-        },
+        nodes: (0..p.tree.nodes.len()).map(|i| node_dto(p, i)).collect(),
+        issues: issues_dto(&p.tree.issues),
+        zip: p.zip.is_some(),
+        notices,
     }
 }
 
-/// パッケージを開く（1回通して読み、ツリーを作る）
+/// 解いた tar を書く一時ファイルのパスを1つ作る
+fn temp_tar(state: &AppState) -> uptb_core::error::Result<PathBuf> {
+    Ok(fresh_temp_io(state, "packages")?.join("package.tar"))
+}
+
+/// 大きい unitypackage を書き写すか。一時フォルダの空きが、元の大きさの4倍＋1GB あるときだけ
+fn copy_at(state: &AppState, size: u64) -> Option<u64> {
+    let need = size.saturating_mul(4).saturating_add(1 << 30);
+    (size >= session::COPY_AT && win::free_space(&state.temp_dir).is_some_and(|free| free >= need))
+        .then_some(session::COPY_AT)
+}
+
+/// 進み具合を画面へ送る関数（開く・中を開くとき）
+fn open_progress<'a>(progress: &'a mut Progress) -> impl FnMut(u64, u64) + 'a {
+    move |read, total| {
+        progress.send(
+            ProgressDto {
+                read,
+                total,
+                done: 0,
+                planned: 0,
+            },
+            false,
+        )
+    }
+}
+
+/// unitypackage か zip を開く（1回通して読み、ツリーを作る）。
+/// zip の中の unitypackage が1つだけなら、それも開く
 #[tauri::command(async)]
 pub fn open_package(
     state: State<'_, AppState>,
@@ -295,42 +355,121 @@ pub fn open_package(
             .map_err(|e| format!("パッケージを開けませんでした（{}）", describe_io(&e)))?
             .len();
         let mut progress = Progress::new(&app);
-        let assets = reader::scan(&path, &job.cancel, &mut |read, total| {
-            progress.send(
-                ProgressDto {
-                    read,
-                    total,
-                    done: 0,
-                    planned: 0,
-                },
-                false,
-            )
-        })
+        let mut temp_file = || temp_tar(&state);
+        let mut options = OpenOptions {
+            copy_at: copy_at(&state, size),
+            utc_offset: win::utc_offset(),
+            temp_file: &mut temp_file,
+        };
+        let (session, failed) = Session::open(
+            &path,
+            &mut options,
+            &job.cancel,
+            &mut open_progress(&mut progress),
+        )
         .map_err(|e| {
             log::failure("open", e.kind());
             open_message(&e)
         })?;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let tree = tree::build(&name, &assets);
+        let mut notices = Vec::new();
+        if let Some(e) = failed {
+            log::failure("open.inner", e.kind());
+            notices.push(NoticeDto {
+                kind: "error",
+                text: inner_message(&e),
+            });
+        }
+        if session.zip.is_some() && session.package_nodes().is_empty() {
+            notices.push(NoticeDto {
+                kind: "info",
+                text: "この zip には unitypackage が入っていません".into(),
+            });
+        }
+        let name = session.tree.nodes[tree::ROOT].name.clone();
         let package = Package {
             id: state.next_id.fetch_add(1, Ordering::Relaxed),
             path,
-            assets,
-            tree,
+            session,
         };
-        let dto = package_dto(&package, size);
+        let dto = package_dto(&package, size, notices);
         *lock(&state.package) = Some(Arc::new(package));
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.set_title(&format!("{name} - {}", crate::TITLE));
         }
-        log::event("open");
+        log::event(if dto.zip { "open.zip" } else { "open" });
         Ok(dto)
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InnerDto {
+    /// 開いた Package のノード
+    node: usize,
+    /// 足したノード（番号は `start` から続く）
+    start: usize,
+    nodes: Vec<NodeDto>,
+    /// 入れられなかったものの数（この unitypackage のぶん）
+    issues: IssuesDto,
+}
+
+/// zip の中の unitypackage（ノード `id`）を開き、中のノードをつなぐ
+#[tauri::command(async)]
+pub fn open_inner(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    package_id: u64,
+    id: usize,
+) -> Result<InnerDto, String> {
+    guard(|| {
+        let package = current(&state, package_id)?;
+        if package.tree.nodes.get(id).map(|n| n.kind) != Some(Kind::Package) {
+            return Err("unitypackage が見つかりません".into());
+        }
+        let job = Job::begin(&state)?;
+        let mut progress = Progress::new(&app);
+        let mut temp_file = || temp_tar(&state);
+        let mut options = OpenOptions {
+            copy_at: None,
+            utc_offset: win::utc_offset(),
+            temp_file: &mut temp_file,
+        };
+        let (session, start, issues) = package
+            .load(
+                id,
+                &mut options,
+                &job.cancel,
+                &mut open_progress(&mut progress),
+            )
+            .map_err(|e| {
+                log::failure("open.inner", e.kind());
+                inner_message(&e)
+            })?;
+        let nodes = (start..session.tree.nodes.len())
+            .map(|i| node_dto(&session, i))
+            .collect();
+        let next = Arc::new(Package {
+            id: package.id,
+            path: package.path.clone(),
+            session,
+        });
+        {
+            let mut slot = lock(&state.package);
+            // 読んでいる間に別のものを開いていたら、差し替えない
+            if slot.as_ref().map(|p| p.id) != Some(package_id) {
+                return Err("パッケージを開き直してください".into());
+            }
+            *slot = Some(next);
+        }
+        log::event("open.inner");
+        Ok(InnerDto {
+            node: id,
+            start,
+            nodes,
+            issues: issues_dto(&issues),
+        })
+    })
+}
 /// 動いている処理を中止する（無ければ何もしない）
 #[tauri::command]
 pub fn cancel_job(state: State<'_, AppState>) {
@@ -402,7 +541,7 @@ pub fn extract(
         }
         let package = current(&state, request.package_id)?;
         let dest = if request.package_folder {
-            dest.join(package_folder_name(&package.path))
+            dest.join(folder_name_for(&package, request.base))
         } else {
             dest
         };
@@ -411,7 +550,7 @@ pub fn extract(
             return Err("展開するものを選んでください".into());
         }
         if request.on_conflict == OnConflict::Ask {
-            let found = extract::conflicts(&items, &package.assets, &dest, request.include_meta);
+            let found = extract::conflicts(&items, &package, &dest, request.include_meta);
             if !found.is_empty() {
                 return Ok(ExtractOutcome::Conflicts {
                     count: found.len(),
@@ -431,25 +570,17 @@ pub fn extract(
             overwrite: request.on_conflict == OnConflict::Overwrite,
         };
         let mut progress = Progress::new(&app);
-        let summary = extract::extract(
-            &package.path,
-            &package.assets,
-            &items,
-            &dest,
-            options,
-            &job.cancel,
-            &mut |p| {
-                progress.send(
-                    ProgressDto {
-                        read: p.read,
-                        total: p.total,
-                        done: p.done,
-                        planned: p.planned,
-                    },
-                    false,
-                )
-            },
-        )
+        let summary = extract::extract(&package, &items, &dest, options, &job.cancel, &mut |p| {
+            progress.send(
+                ProgressDto {
+                    read: p.read,
+                    total: p.total,
+                    done: p.done,
+                    planned: p.planned,
+                },
+                false,
+            )
+        })
         .map_err(|e| {
             log::failure("extract", e.kind());
             extract_message(&e)
@@ -465,18 +596,30 @@ pub fn extract(
 }
 
 /// 一時フォルダの下に、使っていない番号のフォルダを作る
-fn fresh_temp(state: &AppState, kind: &str) -> Result<PathBuf, String> {
+fn fresh_temp_io(state: &AppState, kind: &str) -> std::io::Result<PathBuf> {
     let n = state.next_id.fetch_add(1, Ordering::Relaxed);
     let dir = state.temp_dir.join(kind).join(n.to_string());
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("一時フォルダを作れませんでした（{}）", describe_io(&e)))?;
+    std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
 
+fn fresh_temp(state: &AppState, kind: &str) -> Result<PathBuf, String> {
+    fresh_temp_io(state, kind)
+        .map_err(|e| format!("一時フォルダを作れませんでした（{}）", describe_io(&e)))
+}
+
+/// `base` を含むパッケージ（zip の中なら、その unitypackage。無ければ開いたファイル）の名前のフォルダ
+fn folder_name_for(package: &Package, base: usize) -> String {
+    let root = package
+        .tree
+        .package_root(base.min(package.tree.nodes.len().saturating_sub(1)));
+    package_folder_name(&package.tree.nodes[root].name)
+}
+
 /// パッケージ名のフォルダの名前。ファイル名から拡張子を除き、Windows で使えない文字を置き換える
-pub fn package_folder_name(path: &Path) -> String {
-    let stem = path
+pub fn package_folder_name(file_name: &str) -> String {
+    let stem = Path::new(file_name)
         .file_stem()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
@@ -518,7 +661,7 @@ fn extract_to_temp(
     }
     let dir = fresh_temp(state, kind)?;
     let out = if package_folder {
-        dir.join(package_folder_name(&package.path))
+        dir.join(folder_name_for(package, base))
     } else {
         dir.clone()
     };
@@ -527,25 +670,17 @@ fn extract_to_temp(
         overwrite: true,
     };
     let mut progress = Progress::new(app);
-    extract::extract(
-        &package.path,
-        &package.assets,
-        &items,
-        &out,
-        options,
-        &job.cancel,
-        &mut |p| {
-            progress.send(
-                ProgressDto {
-                    read: p.read,
-                    total: p.total,
-                    done: p.done,
-                    planned: p.planned,
-                },
-                false,
-            )
-        },
-    )
+    extract::extract(package, &items, &out, options, &job.cancel, &mut |p| {
+        progress.send(
+            ProgressDto {
+                read: p.read,
+                total: p.total,
+                done: p.done,
+                planned: p.planned,
+            },
+            false,
+        )
+    })
     .map_err(|e| {
         log::failure(kind, e.kind());
         extract_message(&e)
@@ -823,6 +958,51 @@ fn limit_text(limit: u64) -> String {
     )
 }
 
+/// 読んだ中身を画面へ渡す形にする。見せられないときは、その理由
+fn content_dto(content: uptb_core::preview::Content) -> Result<PreviewDto, String> {
+    use uptb_core::preview::Content;
+    Ok(match content {
+        Content::Image { mime, bytes, size } => PreviewDto::Image {
+            url: data_url(mime, &bytes),
+            width: size.map(|s| s.0),
+            height: size.map(|s| s.1),
+            unity: false,
+        },
+        Content::Text { text, truncated } => PreviewDto::Text { text, truncated },
+        Content::Outline {
+            outline,
+            text,
+            truncated,
+            shapes,
+        } => PreviewDto::Outline {
+            rows: outline
+                .rows
+                .into_iter()
+                .map(|r| OutlineRowDto {
+                    depth: r.depth,
+                    name: r.name,
+                    components: r.components,
+                    active: r.active,
+                    prefab: r.prefab,
+                    source: r.source,
+                })
+                .collect(),
+            rows_truncated: outline.truncated,
+            text,
+            truncated,
+            shapes,
+        },
+        Content::Model { format } => PreviewDto::Model {
+            format: format.to_owned(),
+        },
+        Content::Binary => return Err("バイナリのファイルのため、中を表示できません".into()),
+        Content::Unsupported => return Err("この種類のファイルは、中を表示できません".into()),
+        Content::TooLarge { limit } => return Err(limit_text(limit)),
+        Content::Broken => return Err("画像を読み込めませんでした".into()),
+        Content::Missing => return Err("パッケージの中に見つかりませんでした".into()),
+    })
+}
+
 /// 選んだファイルの中身を、プレビュー向けに読む。
 /// 次の依頼が来たら、読みかけのものは中止する（展開などの処理とは別に動く）
 #[tauri::command(async)]
@@ -837,104 +1017,65 @@ pub fn preview(
         if node.kind != Kind::File {
             return Err("ファイルを選んでください".into());
         }
-        let asset = node
-            .asset
-            .map(|a| &package.assets[a])
-            .ok_or("項目が見つかりません")?;
         if let Some(hit) = lock(&state.previews)
             .iter()
             .find(|(p, i, _)| *p == package_id && *i == id)
         {
             return Ok(hit.2.clone());
         }
+        // zip の中のファイル：画像とテキストだけを見せる
+        if let Some((zip, index)) = package.entry(id) {
+            if zip.entries.get(index).is_some_and(|e| e.encrypted) {
+                return Ok(PreviewDto::Message {
+                    text: "パスワード付きのため、中を表示できません".into(),
+                });
+            }
+            let cancel = fresh_preview_job(&state);
+            let loaded = uptb_core::preview::load_plain(
+                &mut |limit| uptb_core::archive::read(&zip.path, index, limit, &cancel).map(Some),
+                &node.name,
+                node.size,
+            );
+            let dto = match loaded {
+                Ok(content) => match content_dto(content) {
+                    Ok(dto) => dto,
+                    Err(text) => PreviewDto::Message { text },
+                },
+                Err(uptb_core::Error::Cancelled) => return Err("中止しました".into()),
+                Err(e) => {
+                    log::failure("preview.zip", e.kind());
+                    PreviewDto::Message {
+                        text: "読み込めませんでした".into(),
+                    }
+                }
+            };
+            return Ok(remember(&state, package_id, id, dto));
+        }
+        let (loaded_pkg, asset) = package.asset(id).ok_or("項目が見つかりません")?;
+        let pkg = package.tree.nodes[id].asset().map_or(0, |(p, _)| p);
         let cancel = fresh_preview_job(&state);
         // GUID → パッケージの中のファイル名（シーン・Prefab の中のスクリプトの名前に使う）
-        let files = file_index(&package);
+        let files = file_index(&package, pkg);
         let name_of = |g: &str| files.get(g).map(|(n, _)| (*n).to_owned());
         let loaded = uptb_core::preview::load(
-            &package.path,
+            loaded_pkg.source(),
             &asset.guid,
             &node.name,
             node.size,
             &cancel,
             &name_of,
         );
-        use uptb_core::preview::Content;
         let reason = match loaded {
-            Ok(Content::Image { mime, bytes, size }) => {
-                return Ok(remember(
-                    &state,
-                    package_id,
-                    id,
-                    PreviewDto::Image {
-                        url: data_url(mime, &bytes),
-                        width: size.map(|s| s.0),
-                        height: size.map(|s| s.1),
-                        unity: false,
-                    },
-                ));
-            }
-            Ok(Content::Text { text, truncated }) => {
-                return Ok(remember(
-                    &state,
-                    package_id,
-                    id,
-                    PreviewDto::Text { text, truncated },
-                ));
-            }
-            Ok(Content::Outline {
-                outline,
-                text,
-                truncated,
-                shapes,
-            }) => {
-                let rows = outline
-                    .rows
-                    .into_iter()
-                    .map(|r| OutlineRowDto {
-                        depth: r.depth,
-                        name: r.name,
-                        components: r.components,
-                        active: r.active,
-                        prefab: r.prefab,
-                        source: r.source,
-                    })
-                    .collect();
-                return Ok(remember(
-                    &state,
-                    package_id,
-                    id,
-                    PreviewDto::Outline {
-                        rows,
-                        rows_truncated: outline.truncated,
-                        text,
-                        truncated,
-                        shapes,
-                    },
-                ));
-            }
-            Ok(Content::Model { format }) => {
-                return Ok(remember(
-                    &state,
-                    package_id,
-                    id,
-                    PreviewDto::Model {
-                        format: format.to_owned(),
-                    },
-                ));
-            }
-            Ok(Content::Binary) => "バイナリのファイルのため、中を表示できません".to_string(),
-            Ok(Content::Unsupported) => "この種類のファイルは、中を表示できません".to_string(),
-            Ok(Content::TooLarge { limit }) => limit_text(limit),
-            Ok(Content::Broken) => "画像を読み込めませんでした".to_string(),
-            Ok(Content::Missing) => "パッケージの中に見つかりませんでした".to_string(),
+            Ok(content) => match content_dto(content) {
+                Ok(dto) => return Ok(remember(&state, package_id, id, dto)),
+                Err(reason) => reason,
+            },
             Err(uptb_core::Error::Cancelled) => return Err("中止しました".into()),
             Err(e) => {
                 log::failure("preview", e.kind());
                 "読み込めませんでした".to_string()
             }
-        };
-        // 中を見せられないときは、Unity が作ったプレビューがあればそれを見せる
+        }; // 中を見せられないときは、Unity が作ったプレビューがあればそれを見せる
         let dto = match asset.preview.as_ref() {
             Some(png) => PreviewDto::Image {
                 url: data_url("image/png", png),
@@ -948,25 +1089,29 @@ pub fn preview(
     })
 }
 
-/// GUID → パッケージの中のファイル名と大きさ
-fn file_index(package: &Package) -> HashMap<&str, (&str, u64)> {
+/// パッケージ `pkg` の、GUID → ファイル名と大きさ
+fn file_index(package: &Package, pkg: usize) -> HashMap<&str, (&str, u64)> {
     package
         .tree
         .nodes
         .iter()
         .filter(|n| n.kind == Kind::File)
         .filter_map(|n| {
+            let (p, index) = n.asset()?;
+            (p == pkg).then_some(())?;
             Some((
-                package.assets[n.asset?].guid.as_str(),
+                package.packages.get(p)?.assets.get(index)?.guid.as_str(),
                 (n.name.as_str(), n.size),
             ))
         })
         .collect()
 }
 
-/// 3D の組み立てに使う、パッケージの中の引き方
+/// 3D の組み立てに使う、パッケージ（1つ）の中の引き方
 struct SceneIndex<'a> {
     package: &'a Package,
+    /// パッケージの番号
+    pkg: usize,
     /// GUID → ノードの番号
     files: HashMap<&'a str, usize>,
     /// .mat のファイル名（拡張子を除く）→ ノードの番号
@@ -974,17 +1119,31 @@ struct SceneIndex<'a> {
 }
 
 impl<'a> SceneIndex<'a> {
-    fn new(package: &'a Package) -> Self {
+    fn new(package: &'a Package, pkg: usize) -> Self {
         let mut files = HashMap::new();
         let mut materials: HashMap<&str, Vec<usize>> = HashMap::new();
+        let Some(loaded) = package.packages.get(pkg) else {
+            return Self {
+                package,
+                pkg,
+                files,
+                materials,
+            };
+        };
         for (i, n) in package.tree.nodes.iter().enumerate() {
             if n.kind != Kind::File {
                 continue;
             }
-            let Some(a) = n.asset else {
+            let Some((p, a)) = n.asset() else {
                 continue;
             };
-            files.insert(package.assets[a].guid.as_str(), i);
+            if p != pkg {
+                continue;
+            }
+            let Some(asset) = loaded.assets.get(a) else {
+                continue;
+            };
+            files.insert(asset.guid.as_str(), i);
             let len = n.name.len();
             if len > 4
                 && n.name.is_char_boundary(len - 4)
@@ -995,6 +1154,7 @@ impl<'a> SceneIndex<'a> {
         }
         Self {
             package,
+            pkg,
             files,
             materials,
         }
@@ -1031,8 +1191,9 @@ impl uptb_core::scene::Index for SceneIndex<'_> {
             let shared = a.iter().zip(&near).take_while(|(x, y)| x == y).count();
             (shared, std::cmp::Reverse(a.len()))
         })?;
-        let a = self.package.tree.nodes[*best].asset?;
-        Some(self.package.assets[a].guid.clone())
+        let (p, a) = self.package.tree.nodes[*best].asset()?;
+        (p == self.pkg).then_some(())?;
+        Some(self.package.packages.get(p)?.assets.get(a)?.guid.clone())
     }
 }
 
@@ -1284,19 +1445,19 @@ pub fn preview_scene(
     guard(|| {
         let package = current(&state, package_id)?;
         let node = package.tree.nodes.get(id).ok_or("項目が見つかりません")?;
-        let asset = node
-            .asset
+        let (loaded, asset) = package
+            .asset(id)
             .filter(|_| node.kind == Kind::File)
-            .map(|a| &package.assets[a])
             .ok_or("項目が見つかりません")?;
+        let pkg = node.asset().map_or(0, |(p, _)| p);
         if uptb_core::preview::plan(&node.name) != uptb_core::preview::Plan::Outline
             || node.size > uptb_core::preview::OUTLINE_LIMIT
         {
             return Err("この種類のファイルは、3D で表示できません".into());
         }
         let cancel = fresh_preview_job(&state);
-        let index = SceneIndex::new(&package);
-        match uptb_core::scene::assemble(&package.path, &asset.guid, &index, &cancel) {
+        let index = SceneIndex::new(&package, pkg);
+        match uptb_core::scene::assemble(loaded.source(), &asset.guid, &index, &cancel) {
             Ok(Some(scene)) if !scene.nodes.is_empty() => {
                 Ok(tauri::ipc::Response::new(encode_scene(scene)))
             }
@@ -1322,11 +1483,11 @@ pub fn preview_model(
     guard(|| {
         let package = current(&state, package_id)?;
         let node = package.tree.nodes.get(id).ok_or("項目が見つかりません")?;
-        let asset = node
-            .asset
+        let (loaded, asset) = package
+            .asset(id)
             .filter(|_| node.kind == Kind::File)
-            .map(|a| &package.assets[a])
             .ok_or("項目が見つかりません")?;
+        let pkg = node.asset().map_or(0, |(p, _)| p);
         if !matches!(
             uptb_core::preview::plan(&node.name),
             uptb_core::preview::Plan::Model(_)
@@ -1335,8 +1496,8 @@ pub fn preview_model(
             return Err("この種類のファイルは、中を表示できません".into());
         }
         let cancel = fresh_preview_job(&state);
-        let index = SceneIndex::new(&package);
-        match uptb_core::scene::assemble_model(&package.path, &asset.guid, &index, &cancel) {
+        let index = SceneIndex::new(&package, pkg);
+        match uptb_core::scene::assemble_model(loaded.source(), &asset.guid, &index, &cancel) {
             Ok(scene) if !scene.assets.is_empty() => {
                 Ok(tauri::ipc::Response::new(encode_scene(scene)))
             }
@@ -1421,8 +1582,10 @@ pub fn pick_package(app: AppHandle) -> Result<Option<String>, String> {
         let mut dialog = app
             .dialog()
             .file()
-            .set_title("unitypackage を開く")
+            .set_title("unitypackage・zip を開く")
+            .add_filter("unitypackage・zip", &["unitypackage", "zip"])
             .add_filter("unitypackage", &["unitypackage"])
+            .add_filter("zip", &["zip"])
             .add_filter("すべてのファイル", &["*"]);
         if let Some(w) = app.get_webview_window("main") {
             dialog = dialog.set_parent(&w);
@@ -1454,7 +1617,7 @@ pub fn pick_dest(app: AppHandle, current: String) -> Result<Option<String>, Stri
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ShellMenuDto {
+pub struct ShellMenuItemDto {
     /// 登録されている exe。無ければ None
     registered: Option<String>,
     /// 登録が、この exe を指している
@@ -1462,7 +1625,7 @@ pub struct ShellMenuDto {
     this_exe: String,
 }
 
-impl From<crate::shell_menu::Status> for ShellMenuDto {
+impl From<crate::shell_menu::Status> for ShellMenuItemDto {
     fn from(s: crate::shell_menu::Status) -> Self {
         Self {
             points_here: s.points_here(),
@@ -1472,27 +1635,46 @@ impl From<crate::shell_menu::Status> for ShellMenuDto {
     }
 }
 
-/// エクスプローラーの右クリックのメニューへの登録の状態
-#[tauri::command(async)]
-pub fn shell_menu_status() -> Result<ShellMenuDto, String> {
-    guard(|| Ok(crate::shell_menu::status().into()))
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellMenuDto {
+    unitypackage: ShellMenuItemDto,
+    zip: ShellMenuItemDto,
 }
 
-/// 右クリックのメニューに、この exe を登録する（enabled が false なら消す）
+fn shell_menu_dto() -> ShellMenuDto {
+    use crate::shell_menu::{Target, status};
+    ShellMenuDto {
+        unitypackage: status(Target::Unitypackage).into(),
+        zip: status(Target::Zip).into(),
+    }
+}
+
+/// エクスプローラーの右クリックのメニューへの登録の状態（.unitypackage と .zip）
 #[tauri::command(async)]
-pub fn set_shell_menu(enabled: bool) -> Result<ShellMenuDto, String> {
+pub fn shell_menu_status() -> Result<ShellMenuDto, String> {
+    guard(|| Ok(shell_menu_dto()))
+}
+
+/// `target` の右クリックのメニューに、この exe を登録する（enabled が false なら消す）
+#[tauri::command(async)]
+pub fn set_shell_menu(
+    target: crate::shell_menu::Target,
+    enabled: bool,
+) -> Result<ShellMenuDto, String> {
     guard(|| {
         let result = if enabled {
-            crate::shell_menu::register()
+            crate::shell_menu::register(target)
         } else {
-            crate::shell_menu::unregister()
+            crate::shell_menu::unregister(target)
         };
-        log::event(if enabled {
-            "shell_menu.register"
-        } else {
-            "shell_menu.unregister"
+        log::event(match (target, enabled) {
+            (crate::shell_menu::Target::Zip, true) => "shell_menu.zip.register",
+            (crate::shell_menu::Target::Zip, false) => "shell_menu.zip.unregister",
+            (_, true) => "shell_menu.register",
+            (_, false) => "shell_menu.unregister",
         });
-        result.map(Into::into)
+        result.map(|_| shell_menu_dto())
     })
 }
 
@@ -1520,7 +1702,8 @@ mod tests {
 
     #[test]
     fn package_folder_name_is_the_file_name_without_extension() {
-        let name = |p: &str| package_folder_name(Path::new(p));
+        let name =
+            |p: &str| package_folder_name(Path::new(p).file_name().unwrap().to_str().unwrap());
         assert_eq!(name(r"C:\p\package-xxx.unitypackage"), "package-xxx");
         assert_eq!(name(r"C:\p\Avatar 1.0.2.unitypackage"), "Avatar 1.0.2");
         // Windows で作れない名前は置き換える

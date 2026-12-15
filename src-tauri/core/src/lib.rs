@@ -8,7 +8,10 @@
 //!
 //! gzip は途中から読めないので、開くとき（[`reader::scan`]）は1回通して索引だけを作る。
 //! 展開（[`extract::extract`]）やプレビュー（[`preview::load`]）のたびに、頭から読み直して要るものだけを取り出す。
+//! 大きいものと zip の中のものは、開くときに解いた tar を一時ファイルへ書き写し、以後はそこから位置を指定して読む
+//! （[`session::Session`]）。zip は [`archive`] で読む。
 
+pub mod archive;
 pub mod error;
 pub mod extract;
 pub mod material;
@@ -17,6 +20,7 @@ pub mod preview;
 pub mod reader;
 pub mod sanitize;
 pub mod scene;
+pub mod session;
 pub mod tree;
 
 pub use error::Error;

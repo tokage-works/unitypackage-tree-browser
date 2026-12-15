@@ -19,20 +19,24 @@ export function Dialogs({
         <div className="dialog" role="dialog" aria-label="設定">
           <h2 className="dialog__title">設定</h2>
           <h3 className="dialog__section">エクスプローラーの右クリックメニュー</h3>
-          <label className={`check${settings.enabled ? "" : " is-disabled"}`}>
-            <input
-              type="checkbox"
-              checked={settings.checked}
-              disabled={!settings.enabled}
-              onChange={() => onEvent({ type: "shellMenuToggled" })}
-            />
-            .unitypackage の右クリックメニューに「UnityPackage Tree Browser で開く」を出す
-          </label>
-          {settings.otherExe && (
-            <p className="dialog__note">
-              別の場所の exe が登録されています（{settings.otherExe}）。チェックを入れると、この exe に登録し直します。
-            </p>
-          )}
+          {settings.items.map((item) => (
+            <div key={item.target}>
+              <label className={`check${item.enabled ? "" : " is-disabled"}`}>
+                <input
+                  type="checkbox"
+                  checked={item.checked}
+                  disabled={!item.enabled}
+                  onChange={() => onEvent({ type: "shellMenuToggled", target: item.target })}
+                />
+                {item.label}
+              </label>
+              {item.otherExe && (
+                <p className="dialog__note">
+                  別の場所の exe が登録されています（{item.otherExe}）。チェックを入れると、この exe に登録し直します。
+                </p>
+              )}
+            </div>
+          ))}
           <p className="dialog__note">
             Windows 11 では「その他のオプションを確認」（Shift+F10）の中に出ます。今のユーザーだけに登録し、管理者の権限は要りません。Unity で開く関連付けは変えません。
           </p>
@@ -51,7 +55,7 @@ export function Dialogs({
       <div className="modal">
         <div className="dialog" role="dialog" aria-label="バージョン情報">
           <h2 className="dialog__title">UnityPackage Tree Browser</h2>
-          <p>unitypackage の中身をエクスプローラー風に表示して取り出すツール。</p>
+          <p>unitypackage（zip に入ったものも）の中身をエクスプローラー風に表示して取り出すツール。</p>
           <p className="dialog__credit">
             制作：
             <button type="button" className="link" onClick={() => onEvent({ type: "linkClicked", link: "site" })}>

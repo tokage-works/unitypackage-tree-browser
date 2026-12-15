@@ -1,6 +1,6 @@
 # UnityPackage Tree Browser
 
-unitypackage の中身をエクスプローラー風に表示して取り出す、Windows 用のツール。
+unitypackage（zip に入ったものも）の中身をエクスプローラー風に表示して取り出す、Windows 用のツール。
 
 展開しないまま、左のフォルダーのツリーと右の一覧で中を見られます。選んだものを展開先のフォルダーへ展開するか、エクスプローラーへドラッグして取り出します。
 
@@ -25,7 +25,7 @@ npm run build    # 配布用の exe を作る
 
 ## 使い方
 
-1. unitypackage をウィンドウにドロップします。「ファイル」→「開く」（Ctrl+O）でも開けます。コマンドラインで `unitypackage-tree-browser.exe <unitypackage のパス>` のように渡すか、exe にファイルをドロップして起動すると、そのパッケージを開いた状態で始まります。起動するたびに新しいウィンドウが開くので、複数のパッケージを並べて見られます。
+1. unitypackage か、unitypackage の入った zip をウィンドウにドロップします。「ファイル」→「開く」（Ctrl+O）でも開けます。コマンドラインで `unitypackage-tree-browser.exe <unitypackage のパス>` のように渡すか、exe にファイルをドロップして起動すると、そのパッケージを開いた状態で始まります。起動するたびに新しいウィンドウが開くので、複数のパッケージを並べて見られます。
 2. 左のツリーか一覧のダブルクリックでフォルダーを移ります。Backspace か「上へ」で1つ上に戻ります。ツリーではキーでも動けます（↑↓で隣のフォルダー、→で開く・最初の子へ、←で閉じる・親へ、Home・End・PageUp・PageDown）。
 3. 取り出し方は2つあります。
    - 一覧の項目か、左のツリーのフォルダーをエクスプローラーへドラッグする。選んだ項目（ツリーならそのフォルダー）と、その中身が落とした場所にできます。ツリーの一番上をドラッグすると、パッケージ名のフォルダー（`package-xxx.unitypackage` なら `package-xxx`）の中に全部を入れて取り出します。
@@ -43,6 +43,9 @@ npm run build    # 配布用の exe を作る
 - 展開先に同じ名前のファイルがあるときは、上書きするか、飛ばすかを聞きます。
 - `..` などで展開先の外を指すパスを持つ項目は、表示も展開もしません。
 - gzip で固めたものに加えて、bzip2 で固めた unitypackage も開けます。
+- zip を開くと、中のフォルダーとファイルを1つのツリーに出します。中の unitypackage はフォルダーのように扱い、ツリーのクリックか一覧のダブルクリックで開きます。unitypackage が1つだけの zip は、開いたときに中を出します。
+- zip の中の unitypackage 以外のファイルは、プレビュー（画像・テキスト）と取り出しまでです。unitypackage そのものをドラッグ・展開すると、.unitypackage のファイルのまま出します。開いた unitypackage の中で「すべて展開」すると、その unitypackage の中身をすべて展開します。
+- zip の中の名前は UTF-8 か Shift_JIS として読みます。パスワード付きの zip は、一覧には出しますが、中は読めません。
 - Esc はメニュー・ダイアログを閉じる、処理を中止する、検索を消す、の順に働き、どれにも当たらなければアプリを終了します。
 
 ## 右クリックメニュー
@@ -52,6 +55,7 @@ npm run build    # 配布用の exe を作る
 - 今のユーザーだけに登録します（`HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.unitypackage\shell`）。管理者の権限は要りません。
 - ダブルクリックで Unity が開く関連付けは変えません。
 - Windows 11 では、右クリックの最初のメニューではなく「その他のオプションを確認」（Shift+F10）の中に出ます。
+- .zip の右クリックメニューにも出せます（既定では出しません。設定で別にチェックを入れます）。
 - 登録するのは、設定を開いた exe の場所です。exe を移したら、設定でもう一度チェックを入れます。Setup で入れた版は、アンインストールのときに登録も消します。
 
 ## 更新
@@ -68,7 +72,7 @@ Setup（Velopack）でインストールした版は、起動の数秒後と、�
 | `includeMeta` | `.meta` も書き出すか（ツールバーの「.meta も出す」） | `false` |
 | `packageFolder` | 展開先の下にパッケージ名のフォルダーを作るか（展開先のバーの「パッケージ名のフォルダーを作る」） | `false` |
 
-ログは `%LOCALAPPDATA%\io.github.tokage-works.unitypackage-tree-browser\logs\app.log` に書きます。ドラッグや「開く」のための一時ファイルは `%TEMP%\unitypackage-tree-browser\` に置き、次に起動したときに消します。
+ログは `%LOCALAPPDATA%\io.github.tokage-works.unitypackage-tree-browser\logs\app.log` に書きます。ドラッグや「開く」のための一時ファイルは `%TEMP%\unitypackage-tree-browser\` に置き、次に起動したときに消します。zip の中の unitypackage と、256 MB 以上の unitypackage は、開くときに解いた中身（tar）もここに置いて、プレビューと展開を速くします（256 MB 以上のものは、ディスクの空きが十分なときだけ）。
 
 ## 開発
 
@@ -77,7 +81,7 @@ npm test            # 画面の状態機械のテスト
 npm run test:rust   # unitypackage の読み込み・展開のテスト
 npm run clippy
 npm run check       # 合成のパッケージで、アプリを別のデスクトップに起動して操作を確かめる
-npm run probe -- <unitypackage> [展開先]   # 読み込みと展開の時間を測る
+npm run probe -- <unitypackage か zip> [--copy] [展開先]   # 読み込みと展開の時間を測る（--copy は解いた tar を一時フォルダーに置く）
 npm run notices     # THIRD-PARTY-NOTICES.md を作り直す（cargo-about を使う）
 npm run release:local   # 配布物（Velopack の Setup・Portable.zip・exe 単体）を out\release\ に作る
 ```

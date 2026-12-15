@@ -19,5 +19,7 @@ bzip2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["tga", "png"] }
 # プレビュー：画像の幅と高さを、中身を展開せずに読む
 imagesize = "0.14"
-# プレビュー：UTF-8 でないテキスト（Shift_JIS・UTF-16）
+# プレビュー：UTF-8 でないテキスト（Shift_JIS・UTF-16）。zip の Shift_JIS の名前にも使う
 encoding_rs = "0.8"
+# BOOTH などの zip。C のコードを入れない（zstd・暗号は使わない）。deflate64 は Windows 標準の圧縮で大きいファイルに使われる
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2"] }

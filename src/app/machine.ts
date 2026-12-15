@@ -7,7 +7,18 @@
 // - 純粋な関数なので、vitest でそのまま試せる
 
 import { listIds, type Sort, type SortKey } from "./listing";
-import { ancestry, folderChildren, kindKeys, type Pkg, ROOT, toPkg, visibleTree } from "./pkg";
+import {
+  ancestry,
+  folderChildren,
+  graft,
+  isUnloaded,
+  kindKeys,
+  packageRoot,
+  type Pkg,
+  ROOT,
+  toPkg,
+  visibleTree,
+} from "./pkg";
 import type {
   BuildInfo,
   Context,
@@ -16,6 +27,7 @@ import type {
   ExtractOutcome,
   ExtractRequest,
   FileKind,
+  InnerDto,
   Link,
   ModelStats,
   PackageDto,
@@ -23,6 +35,7 @@ import type {
   Progress,
   Settings,
   ShellMenu,
+  ShellMenuTarget,
 } from "./types";
 
 export type Phase =
@@ -31,6 +44,8 @@ export type Phase =
   /** パッケージを開いていない */
   | "empty"
   | "opening"
+  /** zip の中の unitypackage を開いている */
+  | "loadingInner"
   | "ready"
   | "extracting"
   /** ドラッグのために書き出している、またはドラッグ中 */
@@ -81,6 +96,8 @@ export interface State {
   cancelling: boolean;
   /** 開いている最中に来た、次に開くパッケージ */
   pendingOpen: string | null;
+  /** 開いている、zip の中の unitypackage のノード */
+  inner: number | null;
   notices: Notice[];
   nextNoticeId: number;
   kinds: Record<string, FileKind>;
@@ -126,6 +143,9 @@ export type Event =
   | { type: "progress"; progress: Progress }
   | { type: "packageOpened"; pkg: PackageDto }
   | { type: "openFailed"; message: string }
+  /** zip の中の unitypackage を開いた */
+  | { type: "innerLoaded"; inner: InnerDto }
+  | { type: "innerFailed"; message: string }
   | { type: "extractFinished"; outcome: ExtractOutcome }
   | { type: "extractFailed"; message: string }
   | { type: "dragFinished"; outcome: DragOutcome }
@@ -153,7 +173,7 @@ export type Event =
   | { type: "quitClicked" }
   | { type: "updateClicked" }
   | { type: "settingsClicked" }
-  | { type: "shellMenuToggled" }
+  | { type: "shellMenuToggled"; target: ShellMenuTarget }
   | { type: "openClicked" }
   | { type: "aboutClicked" }
   /** バージョン情報のリンク（行き先は Rust が決める） */
@@ -196,6 +216,8 @@ export type Event =
 
 export type Effect =
   | { type: "open"; path: string }
+  /** zip の中の unitypackage を開く */
+  | { type: "openInner"; packageId: number; id: number }
   | { type: "cancel" }
   | { type: "extract"; request: ExtractRequest }
   | { type: "drag"; request: DragRequest }
@@ -215,7 +237,7 @@ export type Effect =
   | { type: "quit" }
   | { type: "applyUpdate" }
   | { type: "loadShellMenu" }
-  | { type: "setShellMenu"; enabled: boolean };
+  | { type: "setShellMenu"; target: ShellMenuTarget; enabled: boolean };
 
 export interface Result {
   state: State;
@@ -239,6 +261,7 @@ export const initialState: State = {
   progress: null,
   cancelling: false,
   pendingOpen: null,
+  inner: null,
   notices: [],
   nextNoticeId: 1,
   kinds: {},
@@ -257,7 +280,7 @@ export const initialState: State = {
 /** 選んでから読み始めるまでの待ち時間（キーで選び直し続ける間は読まない） */
 export const PREVIEW_DELAY = 150;
 
-const BUSY: Phase[] = ["opening", "extracting", "dragging", "launching"];
+const BUSY: Phase[] = ["opening", "loadingInner", "extracting", "dragging", "launching"];
 
 export function isBusy(state: State): boolean {
   return BUSY.includes(state.phase);
@@ -272,6 +295,17 @@ function withNotice(state: State, kind: Notice["kind"], text: string, reveal: st
     { id: state.nextNoticeId, kind, text, reveal },
   ].slice(-3);
   return { ...state, notices, nextNoticeId: state.nextNoticeId + 1 };
+}
+
+/** 入れなかった項目があれば知らせる */
+function withSkipped(state: State, issues: { unsafePaths: number; duplicates: number }): State {
+  const skipped = issues.unsafePaths + issues.duplicates;
+  if (skipped === 0) return state;
+  return withNotice(
+    state,
+    "info",
+    `${skipped} 個の項目は、展開先の外を指すパスか、同じパスが重なっていたため表示していません`,
+  );
 }
 
 /** 処理が終わったときの戻り先 */
@@ -304,6 +338,7 @@ function requestOpen(state: State, path: string): Result {
         effects: [{ type: "open", path }],
       };
     case "opening":
+    case "loadingInner":
       return {
         state: { ...closed, pendingOpen: path, cancelling: true },
         effects: state.cancelling ? [] : [{ type: "cancel" }],
@@ -314,11 +349,12 @@ function requestOpen(state: State, path: string): Result {
 }
 
 /** 中身が1つのフォルダだけなら、その中まで降りる（`Assets/作者名/...` を開いてすぐ見せるため） */
-function initialFolder(pkg: Pkg): number {
-  let cur = ROOT;
+function initialFolder(pkg: Pkg, from = ROOT): number {
+  let cur = from;
   for (;;) {
     const kids = pkg.children[cur];
-    if (kids.length !== 1 || !pkg.nodes[kids[0]].dir) return cur;
+    // 開いていない unitypackage の中へは、勝手に下りない
+    if (kids.length !== 1 || !pkg.nodes[kids[0]].dir || isUnloaded(pkg, kids[0])) return cur;
     cur = kids[0];
   }
 }
@@ -435,12 +471,29 @@ function startDrag(prev: Result, base: number, ids: number[], packageFolder = fa
   };
 }
 
+/**
+ * フォルダへ入る。開いていない zip の中の unitypackage なら、移らずに開き始める
+ * （開けたら innerLoaded で中へ移る）
+ */
+function enter(state: State, id: number): Result {
+  const pkg = state.pkg;
+  if (!pkg || !isUnloaded(pkg, id)) return same(navigate(state, id));
+  if (state.phase !== "ready" || state.modal.type !== "none") return same(state);
+  if (pkg.nodes[id].encrypted) {
+    return same(withNotice({ ...state, menu: null }, "error", "パスワード付きのため、この unitypackage は開けません"));
+  }
+  return {
+    state: { ...state, menu: null, phase: "loadingInner", progress: null, cancelling: false, inner: id },
+    effects: [{ type: "openInner", packageId: pkg.id, id }],
+  };
+}
+
 function openItem(state: State, id: number): Result {
   const pkg = state.pkg;
   if (state.phase !== "ready" || !pkg) return same(state);
   const node = pkg.nodes[id];
   if (!node) return same(state);
-  if (node.dir) return same(navigate(state, id));
+  if (node.dir) return enter(state, id);
   return {
     state: { ...state, phase: "launching", progress: null, cancelling: false },
     effects: [{ type: "openItem", packageId: pkg.id, id }],
@@ -472,6 +525,7 @@ function onTreeKey(state: State, key: TreeKey, page: number): Result {
     case "pageDown":
       return go(rows[Math.min(rows.length - 1, at + step)]);
     case "right": {
+      if (isUnloaded(pkg, cur)) return enter(state, cur);
       const kids = folderChildren(pkg, cur);
       if (kids.length === 0) return go(cur);
       if (!state.expanded.includes(cur)) return same({ ...state, expanded: [...state.expanded, cur] });
@@ -492,7 +546,11 @@ function onListKey(state: State, key: ListKey, shift: boolean, page: number): Re
   if (key === "back") return transition(state, { type: "upClicked" });
   const ids = listIds(state);
   if (key === "selectAll") return select(state, ids, state.anchor, state.focus);
-  if (key === "enter") return state.focus === null ? same(state) : openItem(state, state.focus);
+  if (key === "enter") {
+    if (state.focus !== null) return openItem(state, state.focus);
+    // 開いていない unitypackage の中にいる（キーで移ってきた）なら、開く
+    return isUnloaded(state.pkg, state.folder) ? enter(state, state.folder) : same(state);
+  }
   if (ids.length === 0) return same(state);
   const at = state.focus === null ? -1 : ids.indexOf(state.focus);
   const step = Math.max(1, page);
@@ -536,7 +594,11 @@ export function transition(state: State, event: Event): Result {
     case "pathsDropped": {
       // 自分のドラッグを自分の上に落としたものは無視する
       if (state.phase === "dragging") return same({ ...state, dragOver: false });
-      const path = event.paths.find((p) => p.toLowerCase().endsWith(".unitypackage")) ?? event.paths[0];
+      const lower = (p: string) => p.toLowerCase();
+      const path =
+        event.paths.find((p) => lower(p).endsWith(".unitypackage")) ??
+        event.paths.find((p) => lower(p).endsWith(".zip")) ??
+        event.paths[0];
       return path ? requestOpen(state, path) : same({ ...state, dragOver: false });
     }
     case "progress":
@@ -549,7 +611,7 @@ export function transition(state: State, event: Event): Result {
       }
       const pkg = toPkg(event.pkg);
       let next: State = {
-        ...idle({ ...state, pkg }),
+        ...idle({ ...state, pkg, inner: null }),
         folder: ROOT,
         expanded: [ROOT],
         selection: [],
@@ -559,17 +621,34 @@ export function transition(state: State, event: Event): Result {
         preview: null,
         notices: state.notices.filter((n) => n.kind !== "error"),
       };
-      next = navigate(next, initialFolder(pkg));
-      const skipped = pkg.issues.unsafePaths + pkg.issues.duplicates;
-      if (skipped > 0) {
-        next = withNotice(
-          next,
-          "info",
-          `${skipped} 個の項目は、展開先の外を指すパスか、同じパスが重なっていたため表示していません`,
-        );
-      }
+      // zip の中の unitypackage が1つだけで、開いてあれば、その中から見せる
+      const packages = pkg.nodes.flatMap((n, i) => (n.package ? [i] : []));
+      const from = packages.length === 1 && pkg.nodes[packages[0]].loaded ? packages[0] : ROOT;
+      next = navigate(next, initialFolder(pkg, from));
+      next = withSkipped(next, pkg.issues);
+      for (const n of event.pkg.notices) next = withNotice(next, n.kind, n.text);
       const keys = kindKeys(pkg).filter((k) => !(k in state.kinds));
       return { state: next, effects: keys.length ? [{ type: "loadKinds", keys }] : [] };
+    }
+    case "innerLoaded": {
+      const node = event.inner.node;
+      if (state.phase !== "loadingInner" || !state.pkg || state.inner !== node) return same(state);
+      if (state.pendingOpen) {
+        return requestOpen({ ...idle({ ...state, inner: null }), pendingOpen: null }, state.pendingOpen);
+      }
+      const pkg = graft(state.pkg, event.inner);
+      if (!pkg) return same(withNotice(idle({ ...state, inner: null }), "error", "パッケージを開き直してください"));
+      let next = navigate(idle({ ...state, pkg, inner: null }), initialFolder(pkg, node));
+      next = withSkipped(next, event.inner.issues);
+      const keys = kindKeys(event.inner).filter((k) => !(k in state.kinds));
+      return { state: next, effects: keys.length ? [{ type: "loadKinds", keys }] : [] };
+    }
+    case "innerFailed": {
+      if (state.phase !== "loadingInner") return same(state);
+      const pending = state.pendingOpen;
+      const next = idle({ ...state, inner: null, pendingOpen: null });
+      if (pending) return requestOpen(next, pending);
+      return same(state.cancelling ? next : withNotice(next, "error", event.message));
     }
     case "openFailed": {
       const pending = state.pendingOpen;
@@ -696,7 +775,7 @@ export function transition(state: State, event: Event): Result {
       // 別の場所の exe が登録されていたら、この exe に登録し直す
       return {
         state: { ...state, modal: { ...modal, busy: true } },
-        effects: [{ type: "setShellMenu", enabled: !modal.shellMenu.pointsHere }],
+        effects: [{ type: "setShellMenu", target: event.target, enabled: !modal.shellMenu[event.target].pointsHere }],
       };
     }
     case "shellMenuFailed": {
@@ -721,8 +800,13 @@ export function transition(state: State, event: Event): Result {
       return state.selection.length > 0
         ? transition(state, { type: "extractSelectedClicked" })
         : transition(state, { type: "extractAllClicked" });
-    case "extractAllClicked":
-      return startExtract({ ...state, menu: null }, ROOT, state.pkg ? state.pkg.children[ROOT] : []);
+    case "extractAllClicked": {
+      // 開いた unitypackage の中にいるなら、その中身すべて。zip の階層なら zip の中身すべて
+      const pkg = state.pkg;
+      const root = pkg ? packageRoot(pkg, state.folder) : null;
+      const base = pkg && root !== null && pkg.nodes[root].loaded ? root : ROOT;
+      return startExtract({ ...state, menu: null }, base, pkg ? pkg.children[base] : []);
+    }
     case "cancelClicked":
       if (!isBusy(state) || state.cancelling) return same(state);
       return { state: { ...state, cancelling: true }, effects: [{ type: "cancel" }] };
@@ -733,8 +817,9 @@ export function transition(state: State, event: Event): Result {
       return same(parent >= 0 ? navigate(state, parent) : state);
     }
     case "treeNodeClicked":
-      return same(navigate(state, event.id));
+      return enter(state, event.id);
     case "treeToggleClicked": {
+      if (state.pkg && isUnloaded(state.pkg, event.id)) return enter(state, event.id);
       const open = state.expanded.includes(event.id);
       return same({
         ...state,

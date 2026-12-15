@@ -38,6 +38,7 @@ pub fn run() {
             commands::get_context,
             commands::save_settings,
             commands::open_package,
+            commands::open_inner,
             commands::cancel_job,
             commands::extract,
             commands::start_drag,

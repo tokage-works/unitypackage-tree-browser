@@ -4,7 +4,21 @@ import type { ExtractRequest, NodeDto, PackageDto } from "./types";
 import { formatSize, versionLabel, viewModel } from "./viewmodel";
 
 function node(parent: number, name: string, dir: boolean, extra: Partial<NodeDto> = {}): NodeDto {
-  return { parent, name, dir, size: dir ? 0 : 100, files: dir ? 0 : 1, guid: "", meta: true, preview: false, mtime: 0, ...extra };
+  return {
+    parent,
+    name,
+    dir,
+    size: dir ? 0 : 100,
+    files: dir ? 0 : 1,
+    guid: "",
+    meta: true,
+    preview: false,
+    mtime: 0,
+    package: false,
+    loaded: false,
+    encrypted: false,
+    ...extra,
+  };
 }
 
 /** pkg / Assets / Chara / {Tex/, body.fbx, mat.mat(preview)}, Assets/readme.txt */
@@ -25,6 +39,8 @@ const PKG: PackageDto = {
     node(3, "face9.png", false),
   ],
   issues: { unsafePaths: 0, duplicates: 0, noPathname: 0 },
+  zip: false,
+  notices: [],
 };
 
 function run(state: State, ...events: Event[]) {
@@ -355,29 +371,41 @@ describe("展開先へ展開（Ctrl+E）とパッケージ名のフォルダー"
 });
 
 describe("設定（右クリックのメニュー）", () => {
-  const here = { registered: "C:\\a\\uptb.exe", pointsHere: true, thisExe: "C:\\a\\uptb.exe" };
-  const none = { registered: null, pointsHere: false, thisExe: "C:\\a\\uptb.exe" };
+  const hereItem = { registered: "C:\\a\\uptb.exe", pointsHere: true, thisExe: "C:\\a\\uptb.exe" };
+  const noneItem = { registered: null, pointsHere: false, thisExe: "C:\\a\\uptb.exe" };
+  const here = { unitypackage: hereItem, zip: noneItem };
+  const none = { unitypackage: noneItem, zip: noneItem };
+  const toggle = (target: "unitypackage" | "zip" = "unitypackage"): Event => ({ type: "shellMenuToggled", target });
 
   it("開くと状態を読み、切り替えは読み終わってから1回だけ頼む", () => {
     const opened1 = run(opened(), { type: "settingsClicked" });
     expect(opened1.effects).toEqual([{ type: "loadShellMenu" }]);
     // 読み込む前は切り替えられない
-    expect(transition(opened1.state, { type: "shellMenuToggled" }).effects).toEqual([]);
+    expect(transition(opened1.state, toggle()).effects).toEqual([]);
     const loaded = transition(opened1.state, { type: "shellMenuLoaded", status: none }).state;
-    const r = run(loaded, { type: "shellMenuToggled" }, { type: "shellMenuToggled" });
-    expect(r.effects).toEqual([{ type: "setShellMenu", enabled: true }]);
+    const r = run(loaded, toggle(), toggle());
+    expect(r.effects).toEqual([{ type: "setShellMenu", target: "unitypackage", enabled: true }]);
     const done = transition(r.state, { type: "shellMenuLoaded", status: here }).state;
-    expect(transition(done, { type: "shellMenuToggled" }).effects).toEqual([{ type: "setShellMenu", enabled: false }]);
+    expect(transition(done, toggle()).effects).toEqual([{ type: "setShellMenu", target: "unitypackage", enabled: false }]);
+    // .zip は別に切り替える（既定では入っていない）
+    expect(transition(done, toggle("zip")).effects).toEqual([{ type: "setShellMenu", target: "zip", enabled: true }]);
+    const items = viewModel(done).settings?.items ?? [];
+    expect(items.map((i) => [i.target, i.checked])).toEqual([
+      ["unitypackage", true],
+      ["zip", false],
+    ]);
   });
 
   it("別の場所の exe が登録されていたら、この exe に登録し直す", () => {
     const other = { registered: "D:\\old\\uptb.exe", pointsHere: false, thisExe: "C:\\a\\uptb.exe" };
-    const s = run(opened(), { type: "settingsClicked" }, { type: "shellMenuLoaded", status: other }).state;
-    expect(transition(s, { type: "shellMenuToggled" }).effects).toEqual([{ type: "setShellMenu", enabled: true }]);
+    const status = { unitypackage: other, zip: noneItem };
+    const s = run(opened(), { type: "settingsClicked" }, { type: "shellMenuLoaded", status }).state;
+    expect(transition(s, toggle()).effects).toEqual([{ type: "setShellMenu", target: "unitypackage", enabled: true }]);
+    expect(viewModel(s).settings?.items[0].otherExe).toBe("D:\\old\\uptb.exe");
   });
 
   it("失敗したら知らせて読み直す。Esc で閉じ、終了はしない", () => {
-    const s = run(opened(), { type: "settingsClicked" }, { type: "shellMenuLoaded", status: none }, { type: "shellMenuToggled" }).state;
+    const s = run(opened(), { type: "settingsClicked" }, { type: "shellMenuLoaded", status: none }, toggle()).state;
     const failed = transition(s, { type: "shellMenuFailed", message: "登録できませんでした" });
     expect(failed.state.notices.at(-1)?.kind).toBe("error");
     expect(failed.effects).toEqual([{ type: "loadShellMenu" }]);
@@ -498,5 +526,125 @@ describe("ツリーのキー操作", () => {
     expect(s.folder).toBe(3);
     s = transition(s, key("up")).state;
     expect(s.folder).toBe(0);
+  });
+});
+
+describe("zip", () => {
+  /** set.zip / {README.txt, A.unitypackage, Sub/B.unitypackage(パスワード付き)} */
+  const ZIP: PackageDto = {
+    ...PKG,
+    id: 9,
+    path: "C:\\p\\set.zip",
+    name: "set.zip",
+    zip: true,
+    nodes: [
+      node(-1, "set.zip", true),
+      node(0, "README.txt", false, { preview: true }),
+      node(0, "A.unitypackage", true, { package: true, size: 500, files: 1 }),
+      node(0, "Sub", true),
+      node(3, "B.unitypackage", true, { package: true, size: 300, files: 1, encrypted: true }),
+    ],
+  };
+  const INNER = {
+    node: 2,
+    start: 5,
+    nodes: [node(2, "Assets", true), node(5, "Chara", true), node(6, "x.png", false)],
+    issues: { unsafePaths: 0, duplicates: 0, noPathname: 0 },
+  };
+  const openZip = () =>
+    run(initialState, context(), { type: "pathsDropped", paths: [ZIP.path] }, { type: "packageOpened", pkg: ZIP }).state;
+
+  it("開いていない unitypackage を押すと開き、つないでから中へ移る", () => {
+    const s = openZip();
+    expect(s.folder).toBe(0);
+    expect(viewModel(s).tree?.rows.find((r) => r.id === 2)?.hasChildren).toBe(true);
+    const r = transition(s, { type: "treeNodeClicked", id: 2 });
+    expect(r.state.phase).toBe("loadingInner");
+    expect(r.effects).toEqual([{ type: "openInner", packageId: 9, id: 2 }]);
+    expect(viewModel(r.state).progress?.label).toBe("unitypackage を開いています");
+    // 読み込み中は、重ねて開かない
+    expect(transition(r.state, { type: "treeNodeClicked", id: 2 }).effects).toEqual([]);
+
+    const done = transition(r.state, { type: "innerLoaded", inner: INNER });
+    expect(done.state.phase).toBe("ready");
+    expect(done.state.pkg?.nodes[2].loaded).toBe(true);
+    // 1つだけの子フォルダーはたどる
+    expect(done.state.folder).toBe(6);
+    // 2回目は読み直さずに移る
+    const again = transition(done.state, { type: "treeNodeClicked", id: 2 });
+    expect(again.effects).toEqual([]);
+    expect(again.state.folder).toBe(2);
+  });
+
+  it("行のダブルクリックと Enter でも開く", () => {
+    const s = openZip();
+    expect(transition(s, { type: "rowDoubleClicked", id: 2 }).effects).toEqual([{ type: "openInner", packageId: 9, id: 2 }]);
+  });
+
+  it("パスワード付きは開かずに知らせる", () => {
+    const s = openZip();
+    const r = transition(s, { type: "treeNodeClicked", id: 4 });
+    expect(r.effects).toEqual([]);
+    expect(r.state.phase).toBe("ready");
+    expect(r.state.notices.at(-1)?.kind).toBe("error");
+  });
+
+  it("失敗したら知らせ、中止したときは知らせない", () => {
+    const loading = transition(openZip(), { type: "treeNodeClicked", id: 2 }).state;
+    const failed = transition(loading, { type: "innerFailed", message: "壊れています" }).state;
+    expect(failed.phase).toBe("ready");
+    expect(failed.notices.at(-1)?.text).toBe("壊れています");
+    const cancelled = run(loading, { type: "cancelClicked" }, { type: "innerFailed", message: "中止しました" }).state;
+    expect(cancelled.phase).toBe("ready");
+    expect(cancelled.notices.length).toBe(loading.notices.length);
+  });
+
+  it("読み込み中に別のファイルが落とされたら、中止して開き直す", () => {
+    const loading = transition(openZip(), { type: "treeNodeClicked", id: 2 }).state;
+    const r = transition(loading, { type: "pathsDropped", paths: ["C:\\other.unitypackage"] });
+    expect(r.effects).toEqual([{ type: "cancel" }]);
+    const next = transition(r.state, { type: "innerFailed", message: "中止しました" });
+    expect(next.state.phase).toBe("opening");
+    expect(next.effects).toEqual([{ type: "open", path: "C:\\other.unitypackage" }]);
+  });
+
+  it("すべて展開：unitypackage の中にいればその中身、zip の階層なら zip の中身", () => {
+    const top = run(openZip(), { type: "extractAllClicked" });
+    expect(top.effects[0]).toMatchObject({ type: "extract", request: { base: 0, ids: [2, 3, 1] } });
+    const inside = run(openZip(), { type: "treeNodeClicked", id: 2 }, { type: "innerLoaded", inner: INNER }, {
+      type: "extractAllClicked",
+    });
+    expect(inside.effects.find((e) => e.type === "extract")).toMatchObject({ request: { base: 2, ids: [5] } });
+  });
+
+  it("unitypackage が1つだけで開いてあれば、はじめから中を出す", () => {
+    const one: PackageDto = {
+      ...ZIP,
+      nodes: [
+        node(-1, "one.zip", true),
+        node(0, "A.unitypackage", true, { package: true, loaded: true }),
+        node(1, "Assets", true),
+        node(2, "x.png", false),
+        node(0, "README.txt", false),
+      ],
+    };
+    const s = run(initialState, context(), { type: "pathsDropped", paths: [one.path] }, { type: "packageOpened", pkg: one }).state;
+    expect(s.folder).toBe(2);
+  });
+
+  it("落とされたものは .unitypackage、.zip の順に選ぶ", () => {
+    const r = run(initialState, context(), { type: "pathsDropped", paths: ["C:\\a.txt", "C:\\b.zip", "C:\\c.unitypackage"] });
+    expect(r.effects).toContainEqual({ type: "open", path: "C:\\c.unitypackage" });
+    const z = run(initialState, context(), { type: "pathsDropped", paths: ["C:\\a.txt", "C:\\b.ZIP"] });
+    expect(z.effects).toContainEqual({ type: "open", path: "C:\\b.ZIP" });
+  });
+
+  it("開いたときのお知らせを出す", () => {
+    const notices = [{ kind: "info" as const, text: "この zip には unitypackage が入っていません" }];
+    const s = run(initialState, context(), { type: "pathsDropped", paths: [ZIP.path] }, {
+      type: "packageOpened",
+      pkg: { ...ZIP, notices },
+    }).state;
+    expect(s.notices.at(-1)?.text).toBe("この zip には unitypackage が入っていません");
   });
 });

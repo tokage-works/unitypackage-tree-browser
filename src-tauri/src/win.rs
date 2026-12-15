@@ -3,6 +3,7 @@
 //! - ファイルの種類ごとのアイコンと種類名（SHGetFileInfoW）
 //! - エクスプローラーへのドラッグ（SHCreateDataObject ＋ SHDoDragDrop）
 //! - ファイルを関連付けで開く・フォルダを開く（ShellExecuteW）
+//! - 空き容量（GetDiskFreeSpaceExW）・タイムゾーン（GetTimeZoneInformation）
 
 use std::path::Path;
 
@@ -11,11 +12,14 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, HBITMAP,
     HGDIOBJ, ReleaseDC,
 };
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW,
+};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize, IDataObject,
 };
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY};
+use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
@@ -370,4 +374,29 @@ pub fn notify_assoc_changed() {
     use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
     // SAFETY: 引数は定数だけ
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
+/// `path` のあるドライブの、このユーザーが使える空き容量（バイト）。分からなければ None
+pub fn free_space(path: &Path) -> Option<u64> {
+    let path = HSTRING::from(path.as_os_str());
+    let mut free = 0u64;
+    // SAFETY: path は NUL 終端の文字列で、呼び出しの間生きている。free は書き込める u64
+    unsafe { GetDiskFreeSpaceExW(&path, Some(&mut free), None, None) }
+        .ok()
+        .map(|()| free)
+}
+
+/// この PC の、UTC からのずれ（秒。日本なら 32400）。夏時間の間はそれも含める
+pub fn utc_offset() -> i64 {
+    let mut tz = TIME_ZONE_INFORMATION::default();
+    // SAFETY: tz は書き込める TIME_ZONE_INFORMATION
+    let id = unsafe { GetTimeZoneInformation(&mut tz) };
+    // GetTimeZoneInformation が夏時間の間に返す値（TIME_ZONE_ID_DAYLIGHT）
+    const DAYLIGHT: u32 = 2;
+    let mut bias = i64::from(tz.Bias);
+    if id == DAYLIGHT {
+        bias += i64::from(tz.DaylightBias);
+    }
+    // Bias は「UTC = 地域の時刻 + Bias（分）」
+    -bias * 60
 }

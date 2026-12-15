@@ -1,7 +1,8 @@
-//! エクスプローラーの .unitypackage の右クリックメニューに「UnityPackage Tree Browser で開く」を出す。
+//! エクスプローラーの .unitypackage・.zip の右クリックメニューに「UnityPackage Tree Browser で開く」を出す。
 //!
-//! 自分のユーザーの範囲（HKCU）の `SystemFileAssociations\.unitypackage\shell` に動詞を足す。
-//! 管理者権限は要らず、Unity の関連付け（ダブルクリックで開くアプリ）は変えない。
+//! 自分のユーザーの範囲（HKCU）の `SystemFileAssociations\<拡張子>\shell` に動詞を足す。
+//! 管理者権限は要らず、Unity や zip の関連付け（ダブルクリックで開くアプリ）は変えない。
+//! どちらも、ユーザーが設定で選んだときだけ登録する（.zip はすべての zip のメニューに出るため、別に選ぶ）。
 //! Windows 11 では、この形の項目は「その他のオプションを確認」（Shift+F10）の中に出る。
 //! 登録の有無はレジストリそのものを正とする（設定ファイルには持たない）。
 
@@ -9,17 +10,35 @@ use std::path::Path;
 
 use crate::win;
 
-const KEY: &str =
-    r"Software\Classes\SystemFileAssociations\.unitypackage\shell\UnityPackageTreeBrowser";
-/// 確認用（開発版で UPTB_PROFILE を指定したとき）の置き場。エクスプローラーは読まないので、
-/// 確認のたびにこの PC の本物の右クリックのメニューを書き換えない
-const CHECK_KEY: &str = r"Software\unitypackage-tree-browser-check\shell\UnityPackageTreeBrowser";
+/// 登録する対象
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    Unitypackage,
+    Zip,
+}
 
-fn key() -> &'static str {
-    if cfg!(debug_assertions) && std::env::var_os("UPTB_PROFILE").is_some() {
-        CHECK_KEY
-    } else {
-        KEY
+impl Target {
+    pub const ALL: [Target; 2] = [Target::Unitypackage, Target::Zip];
+
+    fn key(self) -> &'static str {
+        let check = cfg!(debug_assertions) && std::env::var_os("UPTB_PROFILE").is_some();
+        match (self, check) {
+            (Target::Unitypackage, false) => {
+                r"Software\Classes\SystemFileAssociations\.unitypackage\shell\UnityPackageTreeBrowser"
+            }
+            (Target::Zip, false) => {
+                r"Software\Classes\SystemFileAssociations\.zip\shell\UnityPackageTreeBrowser"
+            }
+            // 確認用（開発版で UPTB_PROFILE を指定したとき）の置き場。エクスプローラーは読まないので、
+            // 確認のたびにこの PC の本物の右クリックのメニューを書き換えない
+            (Target::Unitypackage, true) => {
+                r"Software\unitypackage-tree-browser-check\shell\UnityPackageTreeBrowser"
+            }
+            (Target::Zip, true) => {
+                r"Software\unitypackage-tree-browser-check\zip\shell\UnityPackageTreeBrowser"
+            }
+        }
     }
 }
 pub const LABEL: &str = "UnityPackage Tree Browser で開く";
@@ -50,8 +69,8 @@ fn this_exe() -> String {
         .unwrap_or_default()
 }
 
-pub fn status() -> Status {
-    let registered = win::reg_get_string(&format!(r"{}\command", key()), None)
+pub fn status(target: Target) -> Status {
+    let registered = win::reg_get_string(&format!(r"{}\command", target.key()), None)
         .and_then(|command| exe_in_command(&command));
     Status {
         registered,
@@ -60,18 +79,18 @@ pub fn status() -> Status {
 }
 
 /// このプロセスの exe を登録する（前の登録は上書きする）
-pub fn register() -> Result<Status, String> {
+pub fn register(target: Target) -> Result<Status, String> {
     let exe = this_exe();
     if exe.is_empty() {
         return Err("この exe の場所が分かりませんでした".into());
     }
-    let key = key();
+    let key = target.key();
     let ok = win::reg_set_string(key, None, LABEL)
         && win::reg_set_string(key, Some("Icon"), &format!("\"{exe}\",0"))
         && win::reg_set_string(&format!(r"{key}\command"), None, &command_line(&exe));
     win::notify_assoc_changed();
     if ok {
-        Ok(status())
+        Ok(status(target))
     } else {
         // 書きかけを残さない
         win::reg_delete_tree(key);
@@ -80,11 +99,11 @@ pub fn register() -> Result<Status, String> {
 }
 
 /// 登録を消す（無ければ何もしない）
-pub fn unregister() -> Result<Status, String> {
-    let ok = win::reg_delete_tree(key());
+pub fn unregister(target: Target) -> Result<Status, String> {
+    let ok = win::reg_delete_tree(target.key());
     win::notify_assoc_changed();
     if ok {
-        Ok(status())
+        Ok(status(target))
     } else {
         Err("右クリックのメニューから消せませんでした".into())
     }
@@ -92,8 +111,10 @@ pub fn unregister() -> Result<Status, String> {
 
 /// アンインストールのときに呼ぶ。登録がこの exe を指していれば消す（別の場所の exe の登録は残す）
 pub fn unregister_if_here() {
-    if status().points_here() {
-        let _ = unregister();
+    for target in Target::ALL {
+        if status(target).points_here() {
+            let _ = unregister(target);
+        }
     }
 }
 

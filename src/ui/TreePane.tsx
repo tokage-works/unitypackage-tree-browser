@@ -38,6 +38,16 @@ export function TreePane({ props, onEvent }: { props: NonNullable<ViewModel["tre
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.ctrlKey || e.altKey) return;
+        // キーボードの右クリック（アプリケーションキー・Shift+F10）：今のフォルダーの行に出す
+        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+          e.preventDefault();
+          const row = props.rows[props.currentIndex];
+          const rect = body.current?.querySelector(".tree__row.is-current")?.getBoundingClientRect();
+          if (row && rect) {
+            onEvent({ type: "contextMenuRequested", area: "tree", id: row.id, x: rect.left + 24, y: rect.bottom });
+          }
+          return;
+        }
         const key = KEYS[e.key];
         if (!key) return;
         e.preventDefault();
@@ -67,6 +77,11 @@ export function TreePane({ props, onEvent }: { props: NonNullable<ViewModel["tre
             }}
             onClick={() => onEvent({ type: "treeNodeClicked", id: r.id })}
             onDoubleClick={() => r.hasChildren && onEvent({ type: "treeToggleClicked", id: r.id })}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (e.button !== 2) return;
+              onEvent({ type: "contextMenuRequested", area: "tree", id: r.id, x: e.clientX, y: e.clientY });
+            }}
           >
             <span
               className={`tree__toggle${r.hasChildren ? "" : " is-leaf"}`}

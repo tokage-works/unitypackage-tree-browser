@@ -98,6 +98,17 @@ export function displayPath(pkg: Pkg, id: number): string {
     .join("/");
 }
 
+/** コピーするパス。開いた unitypackage の中なら、その中のパス（`Assets/Foo/bar.png`）。ほかは根から（根の名前は含めない） */
+export function innerPath(pkg: Pkg, id: number): string {
+  const chain = ancestry(pkg, id);
+  const root = packageRoot(pkg, id);
+  const from = root !== null && root !== id && pkg.nodes[root].loaded ? chain.indexOf(root) + 1 : 1;
+  return chain
+    .slice(from)
+    .map((i) => pkg.nodes[i].name)
+    .join("/");
+}
+
 /** 拡張子（`.png` の形、小文字）。無ければ空 */
 export function extOf(name: string): string {
   const dot = name.lastIndexOf(".");

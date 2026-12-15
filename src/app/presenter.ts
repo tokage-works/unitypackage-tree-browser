@@ -137,6 +137,9 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
         (e) => dispatch({ type: "shellMenuFailed", message: message(e) }),
       );
       return;
+    case "copyText":
+      api.copyText(effect.text).then(() => dispatch({ type: "copied", what: effect.what }), failed);
+      return;
     case "quit":
       api.quit().catch(failed);
       return;

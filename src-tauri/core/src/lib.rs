@@ -22,5 +22,6 @@ pub mod sanitize;
 pub mod scene;
 pub mod session;
 pub mod tree;
+pub mod unity;
 
 pub use error::Error;

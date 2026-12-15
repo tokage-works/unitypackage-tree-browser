@@ -1,4 +1,4 @@
-//! 設定（展開先・.meta を出すか・パッケージ名のフォルダを作るか）。`%APPDATA%\<identifier>\settings.json` に置く。
+//! 設定（展開先・.meta を出すか・パッケージ名のフォルダを作るか・欄の幅・並べ方など）。`%APPDATA%\<identifier>\settings.json` に置く。
 
 use std::fs;
 use std::io;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// 展開先のフォルダ（空なら未指定）
@@ -20,6 +20,66 @@ pub struct Settings {
     /// 展開先の下にパッケージ名のフォルダを作る（既定は作らない）
     #[serde(deserialize_with = "lenient")]
     pub package_folder: bool,
+    /// 左のツリーの幅（px）
+    #[serde(deserialize_with = "lenient")]
+    pub tree_width: u32,
+    /// 右のプレビューの幅（px）
+    #[serde(deserialize_with = "lenient")]
+    pub preview_width: u32,
+    /// 一覧の並べ方
+    #[serde(deserialize_with = "lenient")]
+    pub sort: Sort,
+    /// 新しい版を自動で確かめる（Setup で入れた版だけ）
+    #[serde(deserialize_with = "lenient_true")]
+    pub check_updates: bool,
+    /// 閉じるものが何も無いとき、Esc で終了する
+    #[serde(deserialize_with = "lenient")]
+    pub esc_quits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sort {
+    /// name・size・type・mtime・guid
+    pub key: String,
+    pub desc: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Self {
+            key: "name".into(),
+            desc: false,
+        }
+    }
+}
+
+const TREE_WIDTH: (u32, u32, u32) = (140, 240, 600);
+const PREVIEW_WIDTH: (u32, u32, u32) = (180, 320, 1000);
+const SORT_KEYS: [&str; 5] = ["name", "size", "type", "mtime", "guid"];
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            dest: String::new(),
+            include_meta: false,
+            package_folder: false,
+            tree_width: TREE_WIDTH.1,
+            preview_width: PREVIEW_WIDTH.1,
+            sort: Sort::default(),
+            check_updates: true,
+            esc_quits: false,
+        }
+    }
+}
+
+/// 範囲の外なら既定値にする
+fn within(value: u32, (min, default, max): (u32, u32, u32)) -> u32 {
+    if (min..=max).contains(&value) {
+        value
+    } else {
+        default
+    }
 }
 
 /// 型の違う値は、その項目だけ既定値に読み替える（ファイル全体を壊れた扱いにしない）
@@ -32,11 +92,25 @@ where
     Ok(T::deserialize(value).unwrap_or_default())
 }
 
+/// 既定が true の真偽値。型の違う値は true に読み替える
+fn lenient_true<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_bool().unwrap_or(true))
+}
+
 impl Settings {
     /// 読んだ値・画面から来た値を、使える形に直す
     pub fn sanitized(mut self) -> Settings {
         if self.dest.chars().any(char::is_control) || !Path::new(&self.dest).is_absolute() {
             self.dest.clear();
+        }
+        self.tree_width = within(self.tree_width, TREE_WIDTH);
+        self.preview_width = within(self.preview_width, PREVIEW_WIDTH);
+        if !SORT_KEYS.contains(&self.sort.key.as_str()) {
+            self.sort = Sort::default();
         }
         self
     }
@@ -88,10 +162,19 @@ fn move_aside(path: &Path, stamp: &str) -> Option<PathBuf> {
 
 /// 一時ファイルに書いてから置き換える。Dropbox やウイルス対策が一瞬掴むことがあるので、少し待ってやり直す
 pub fn save(path: &Path, value: &Settings) -> io::Result<()> {
+    write_json(path, value)
+}
+
+/// JSON を、一時ファイルに書いてから置き換える（設定・最近のファイル・ウィンドウの置き場で使う）
+pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     let dir = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
     fs::create_dir_all(dir)?;
-    let temp = dir.join(format!("settings.{}.tmp", std::process::id()));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = dir.join(format!("{stem}.{}.tmp", std::process::id()));
     fs::write(&temp, &bytes)?;
     let mut last = None;
     for attempt in 0..20u64 {
@@ -134,6 +217,14 @@ mod tests {
             dest: r"D:\展開先".into(),
             include_meta: true,
             package_folder: true,
+            tree_width: 300,
+            preview_width: 400,
+            sort: Sort {
+                key: "size".into(),
+                desc: true,
+            },
+            check_updates: false,
+            esc_quits: true,
         };
         save(&path, &s).unwrap();
         match load(&path, "2026-12-14 10:00:00") {
@@ -168,5 +259,26 @@ mod tests {
         let v = v.sanitized();
         assert_eq!(v.dest, "");
         assert!(!v.include_meta);
+        let v: Settings = serde_json::from_str(
+            r#"{"treeWidth":5000,"previewWidth":"wide","sort":{"key":"evil","desc":true},"checkUpdates":"no"}"#,
+        )
+        .unwrap();
+        let v = v.sanitized();
+        assert_eq!((v.tree_width, v.preview_width), (240, 320));
+        assert_eq!(v.sort, Sort::default());
+        assert!(v.check_updates);
+    }
+
+    #[test]
+    fn 前の版の設定ファイルも読める() {
+        let v: Settings =
+            serde_json::from_str(r#"{"dest":"C:\\out","includeMeta":true,"packageFolder":false}"#)
+                .unwrap();
+        let v = v.sanitized();
+        assert_eq!(v.dest, r"C:\out");
+        assert!(v.include_meta);
+        assert_eq!(v.tree_width, 240);
+        assert!(v.check_updates);
+        assert!(!v.esc_quits);
     }
 }

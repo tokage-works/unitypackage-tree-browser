@@ -1,7 +1,16 @@
 // 状態から、各 View に渡す表示用の値を作る（純粋な関数）。View はこの値を描くだけ
 
 import { listIds, type SortKey, typeName } from "./listing";
-import { isBusy, type Menu, type Modal, type Notice, type PreviewMode, type State } from "./machine";
+import {
+  type ContextAction,
+  contextTargets,
+  isBusy,
+  type Menu,
+  type Modal,
+  type Notice,
+  type PreviewMode,
+  type State,
+} from "./machine";
 import { ancestry, displayPath, folderChildren, isUnloaded, kindKey, type Pkg, ROOT, visibleTree } from "./pkg";
 import type { BuildInfo, ModelFormat, ModelStats, OutlineRow, ScenePreview, ShellMenuTarget } from "./types";
 
@@ -74,7 +83,13 @@ export interface ViewModel {
     canExtractToDest: boolean;
     canQuit: boolean;
     canSettings: boolean;
+    /** 最近開いたファイル（label は番号と名前、path は押したときに開くもの） */
+    recent: { path: string; label: string }[];
+    /** 「終了」に出すショートカット（Esc で終了する設定のときだけ） */
+    quitShortcut: string | null;
   };
+  /** 右クリックのメニュー。出していなければ null */
+  contextMenu: { x: number; y: number; items: ContextMenuItem[] } | null;
   toolbar: {
     canOpen: boolean;
     canExtractSelected: boolean;
@@ -112,6 +127,8 @@ export interface ViewModel {
     items: SettingsItem[];
     /** 状態を読み込んでいる、または変えている */
     working: boolean;
+    checkUpdates: boolean;
+    escQuits: boolean;
   } | null;
   dropOverlay: boolean;
   status: {
@@ -122,6 +139,43 @@ export interface ViewModel {
     update: { label: string; enabled: boolean } | null;
   };
 }
+
+export interface ContextMenuItem {
+  action: ContextAction;
+  label: string;
+  enabled: boolean;
+  /** 前に区切りの線を引く */
+  separator: boolean;
+}
+
+function contextMenuView(state: State): ViewModel["contextMenu"] {
+  const m = state.contextMenu;
+  const pkg = state.pkg;
+  if (!m || !pkg) return null;
+  const ready = state.phase === "ready";
+  const item = (action: ContextAction, label: string, enabled: boolean, separator = false): ContextMenuItem => ({
+    action,
+    label,
+    enabled,
+    separator,
+  });
+  if (m.id === null) return { x: m.x, y: m.y, items: [item("extractAll", "すべて展開", ready)] };
+  const targets = contextTargets(state);
+  const any = targets.length > 0;
+  return {
+    x: m.x,
+    y: m.y,
+    items: [
+      item("open", "開く", ready && targets.length === 1),
+      item("extract", "展開先へ展開", ready && any, true),
+      item("copyName", "名前をコピー", any, true),
+      item("copyPath", "パスをコピー", any),
+      item("copyGuid", "GUID をコピー", targets.some((i) => pkg.nodes[i]?.guid)),
+    ],
+  };
+}
+
+const baseName = (path: string) => path.slice(Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1);
 
 export interface SettingsItem {
   target: ShellMenuTarget;
@@ -138,7 +192,7 @@ const SHELL_MENU_LABELS: Record<ShellMenuTarget, string> = {
   zip: ".zip の右クリックメニューにも出す",
 };
 
-function settingsView(modal: Extract<Modal, { type: "settings" }>): NonNullable<ViewModel["settings"]> {
+function settingsView(state: State, modal: Extract<Modal, { type: "settings" }>): NonNullable<ViewModel["settings"]> {
   const menu = modal.shellMenu;
   const targets: ShellMenuTarget[] = ["unitypackage", "zip"];
   return {
@@ -150,6 +204,8 @@ function settingsView(modal: Extract<Modal, { type: "settings" }>): NonNullable<
       otherExe: menu && !menu[target].pointsHere ? menu[target].registered : null,
     })),
     working: modal.busy || menu === null,
+    checkUpdates: state.settings.checkUpdates,
+    escQuits: state.settings.escQuits,
   };
 }
 
@@ -424,7 +480,10 @@ export function viewModel(state: State): ViewModel {
       canExtractToDest: canExtractSelected || canExtractAll,
       canQuit: idle,
       canSettings: idle,
+      recent: state.recent.map((path, i) => ({ path, label: `${i + 1} ${baseName(path)}` })),
+      quitShortcut: state.settings.escQuits ? "Esc" : null,
     },
+    contextMenu: contextMenuView(state),
     toolbar: {
       canOpen: idle,
       canExtractSelected,
@@ -447,7 +506,7 @@ export function viewModel(state: State): ViewModel {
     progress: busy ? { label: progressLabel(state), percent, cancelling: state.cancelling } : null,
     notices: state.notices,
     modal: state.modal,
-    settings: state.modal.type === "settings" ? settingsView(state.modal) : null,
+    settings: state.modal.type === "settings" ? settingsView(state, state.modal) : null,
     dropOverlay: state.dragOver,
     status: {
       counts,

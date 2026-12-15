@@ -90,6 +90,21 @@ export function FileList({ props, onEvent }: { props: NonNullable<ViewModel["lis
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
+        // キーボードの右クリック（アプリケーションキー・Shift+F10）：フォーカスのある行に出す
+        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+          e.preventDefault();
+          const row = props.rows[props.focusIndex] ?? props.rows.find((r) => r.selected) ?? null;
+          const el = body.current?.querySelector(".list__row.is-focused") ?? body.current?.querySelector(".list__row.is-selected");
+          const rect = (el ?? body.current)?.getBoundingClientRect();
+          onEvent({
+            type: "contextMenuRequested",
+            area: "list",
+            id: row?.id ?? null,
+            x: (rect?.left ?? 0) + 24,
+            y: el ? (rect?.bottom ?? 0) : (rect?.top ?? 0),
+          });
+          return;
+        }
         if (e.ctrlKey && e.key.toLowerCase() === "a") {
           e.preventDefault();
           onEvent({ type: "listKey", key: "selectAll", shift: false, page: 0 });
@@ -112,6 +127,12 @@ export function FileList({ props, onEvent }: { props: NonNullable<ViewModel["lis
         onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}
         onPointerDown={(e) => {
           if (e.target === e.currentTarget && e.button === 0) onEvent({ type: "listBackgroundClicked" });
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          // キーボードから来たもの（button が 0）は onKeyDown で扱う
+          if (e.button !== 2) return;
+          onEvent({ type: "contextMenuRequested", area: "list", id: null, x: e.clientX, y: e.clientY });
         }}
       >
         {props.empty && <div className="list__empty">{props.empty}</div>}
@@ -145,6 +166,12 @@ export function FileList({ props, onEvent }: { props: NonNullable<ViewModel["lis
                 }
               }}
               onDoubleClick={() => onEvent({ type: "rowDoubleClicked", id: r.id })}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.button !== 2) return;
+                onEvent({ type: "contextMenuRequested", area: "list", id: r.id, x: e.clientX, y: e.clientY });
+              }}
             >
               <div className="list__cell list__name">
                 {r.icon ? <img className="icon" src={r.icon} alt="" /> : <span className="icon" />}

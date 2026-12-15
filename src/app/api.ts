@@ -60,6 +60,8 @@ export const api = {
   shellMenuStatus: () => call<ShellMenu>("shell_menu_status"),
   setShellMenu: (target: ShellMenuTarget, enabled: boolean) =>
     call<ShellMenu>("set_shell_menu", { target, enabled }),
+  /** クリップボードに文字列を入れる（右クリックメニューのコピー） */
+  copyText: (text: string) => call<void>("copy_text", { text }),
   quit: () => call<void>("quit"),
 };
 

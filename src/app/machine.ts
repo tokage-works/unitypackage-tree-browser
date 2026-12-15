@@ -11,6 +11,7 @@ import {
   ancestry,
   folderChildren,
   graft,
+  innerPath,
   isUnloaded,
   kindKeys,
   packageRoot,
@@ -61,6 +62,8 @@ export type Modal =
   | { type: "conflict"; request: ExtractRequest; count: number; samples: string[] }
   | { type: "pickingPackage" }
   | { type: "pickingDest" }
+  /** 展開先が Unity のプロジェクトの中で、.meta を出さない設定のときの確認 */
+  | { type: "unityMeta"; request: ExtractRequest; root: string }
   /** 設定。shellMenu は読み込むまで null、busy は登録・削除の最中 */
   | { type: "settings"; shellMenu: ShellMenu | null; busy: boolean };
 
@@ -72,10 +75,25 @@ export interface Notice {
   reveal: string | null;
 }
 
+/** 右クリックのメニュー。list は一覧（id が null なら余白）、tree は左のツリー */
+export interface ContextMenu {
+  area: "list" | "tree";
+  id: number | null;
+  x: number;
+  y: number;
+}
+
+export type ContextAction = "open" | "extract" | "extractAll" | "copyName" | "copyPath" | "copyGuid";
+
+export type UnityMetaChoice = "withMeta" | "withoutMeta" | "cancel";
+
 export interface State {
   phase: Phase;
   modal: Modal;
   menu: Menu | null;
+  contextMenu: ContextMenu | null;
+  /** 最近開いたファイル（新しい順） */
+  recent: string[];
   pkg: Pkg | null;
   /** 右の一覧に出しているフォルダ */
   folder: number;
@@ -174,6 +192,16 @@ export type Event =
   | { type: "updateClicked" }
   | { type: "settingsClicked" }
   | { type: "shellMenuToggled"; target: ShellMenuTarget }
+  /** 設定のダイアログのチェック */
+  | { type: "settingToggled"; key: "checkUpdates" | "escQuits" }
+  | { type: "recentClicked"; path: string }
+  | { type: "contextMenuRequested"; area: ContextMenu["area"]; id: number | null; x: number; y: number }
+  | { type: "contextMenuClosed" }
+  | { type: "contextMenuChosen"; action: ContextAction }
+  | { type: "copied"; what: string }
+  | { type: "unityMetaChosen"; choice: UnityMetaChoice }
+  /** 欄の境目を離した（幅を保存する） */
+  | { type: "resizeEnded" }
   | { type: "openClicked" }
   | { type: "aboutClicked" }
   /** バージョン情報のリンク（行き先は Rust が決める） */
@@ -237,7 +265,9 @@ export type Effect =
   | { type: "quit" }
   | { type: "applyUpdate" }
   | { type: "loadShellMenu" }
-  | { type: "setShellMenu"; target: ShellMenuTarget; enabled: boolean };
+  | { type: "setShellMenu"; target: ShellMenuTarget; enabled: boolean }
+  /** クリップボードに入れる。what はお知らせに出す名前 */
+  | { type: "copyText"; text: string; what: string };
 
 export interface Result {
   state: State;
@@ -248,6 +278,8 @@ export const initialState: State = {
   phase: "starting",
   modal: { type: "none" },
   menu: null,
+  contextMenu: null,
+  recent: [],
   pkg: null,
   folder: ROOT,
   expanded: [],
@@ -256,7 +288,16 @@ export const initialState: State = {
   focus: null,
   sort: { key: "name", desc: false },
   filter: "",
-  settings: { dest: "", includeMeta: false, packageFolder: false },
+  settings: {
+    dest: "",
+    includeMeta: false,
+    packageFolder: false,
+    treeWidth: 240,
+    previewWidth: 320,
+    sort: { key: "name", desc: false },
+    checkUpdates: true,
+    escQuits: false,
+  },
   destDraft: "",
   progress: null,
   cancelling: false,
@@ -567,6 +608,64 @@ function onListKey(state: State, key: ListKey, shift: boolean, page: number): Re
   return select(state, [target], target, target);
 }
 
+/** 右クリックのメニューを出す。一覧で選んでいない行なら、先にその行だけを選ぶ（エクスプローラーと同じ） */
+function openContextMenu(state: State, area: ContextMenu["area"], id: number | null, x: number, y: number): Result {
+  const pkg = state.pkg;
+  if (!pkg || state.modal.type !== "none" || state.phase === "starting") return same(state);
+  if (id !== null && !pkg.nodes[id]) return same(state);
+  if (area === "tree" && id === null) return same(state);
+  const contextMenu: ContextMenu = { area, id, x, y };
+  const base: State = { ...state, menu: null };
+  let r: Result = same(base);
+  if (area === "list" && id === null) r = select(base, [], null, null);
+  else if (area === "list" && id !== null && !state.selection.includes(id)) r = select(base, [id], id, id);
+  return { state: { ...r.state, contextMenu }, effects: r.effects };
+}
+
+/** 右クリックのメニューで押せる項目の対象（一覧は選んだもの、ツリーはその行） */
+export function contextTargets(state: State): number[] {
+  const m = state.contextMenu;
+  if (!m || m.id === null) return [];
+  return m.area === "list" ? state.selection : [m.id];
+}
+
+const COPY_WHAT: Record<"copyName" | "copyPath" | "copyGuid", string> = {
+  copyName: "名前",
+  copyPath: "パス",
+  copyGuid: "GUID",
+};
+
+function onContextAction(state: State, action: ContextAction): Result {
+  const menu = state.contextMenu;
+  const pkg = state.pkg;
+  const next: State = { ...state, contextMenu: null };
+  if (!menu || !pkg) return same(next);
+  const targets = contextTargets(state);
+  switch (action) {
+    case "open":
+      if (targets.length !== 1) return same(next);
+      return menu.area === "list" ? openItem(next, targets[0]) : enter(next, targets[0]);
+    case "extract":
+      if (menu.area === "list") return startExtract(next, state.folder, state.selection);
+      if (menu.id === ROOT) return startExtract(next, ROOT, pkg.children[ROOT]);
+      return menu.id === null ? same(next) : startExtract(next, pkg.nodes[menu.id].parent, [menu.id]);
+    case "extractAll":
+      return transition(next, { type: "extractAllClicked" });
+    case "copyName":
+    case "copyPath":
+    case "copyGuid": {
+      const pick = {
+        copyName: (i: number) => pkg.nodes[i].name,
+        copyPath: (i: number) => innerPath(pkg, i),
+        copyGuid: (i: number) => pkg.nodes[i].guid,
+      }[action];
+      const lines = targets.map(pick).filter((s) => s !== "");
+      if (lines.length === 0) return same(next);
+      return { state: next, effects: [{ type: "copyText", text: lines.join("\r\n"), what: COPY_WHAT[action] }] };
+    }
+  }
+}
+
 export function transition(state: State, event: Event): Result {
   switch (event.type) {
     case "contextLoaded": {
@@ -576,6 +675,10 @@ export function transition(state: State, event: Event): Result {
         phase: "empty",
         settings: context.settings,
         destDraft: context.settings.dest,
+        treeWidth: context.settings.treeWidth,
+        previewWidth: context.settings.previewWidth,
+        sort: context.settings.sort,
+        recent: context.recent,
         version: context.version,
         build: context.build,
         update: context.update ?? state.update,
@@ -612,6 +715,8 @@ export function transition(state: State, event: Event): Result {
       const pkg = toPkg(event.pkg);
       let next: State = {
         ...idle({ ...state, pkg, inner: null }),
+        recent: event.pkg.recent,
+        contextMenu: null,
         folder: ROOT,
         expanded: [ROOT],
         selection: [],
@@ -660,6 +765,10 @@ export function transition(state: State, event: Event): Result {
     case "extractFinished": {
       if (state.phase !== "extracting") return same(state);
       const o = event.outcome;
+      if (o.kind === "unityProject") {
+        if (!state.extracting) return same(idle(state));
+        return same({ ...idle(state), extracting: null, modal: { type: "unityMeta", request: state.extracting, root: o.root } });
+      }
       if (o.kind === "conflicts") {
         if (!state.extracting) return same(idle(state));
         return same({
@@ -738,13 +847,15 @@ export function transition(state: State, event: Event): Result {
     case "menuClosed":
       return same({ ...state, menu: null });
     case "escapePressed":
+      if (state.contextMenu) return same({ ...state, contextMenu: null });
       if (state.menu) return same({ ...state, menu: null });
+      if (state.modal.type === "unityMeta") return transition(state, { type: "unityMetaChosen", choice: "cancel" });
       if (state.modal.type === "about" || state.modal.type === "settings") return same({ ...state, modal: { type: "none" } });
       if (state.modal.type === "conflict") return transition(state, { type: "conflictChosen", choice: "cancel" });
       if (isBusy(state)) return transition(state, { type: "cancelClicked" });
       if (state.filter) return same({ ...state, filter: "" });
-      // 閉じるもの・止めるものが何も無ければ終了する（ファイルの選択ダイアログの間は来ない）
-      return transition(state, { type: "quitClicked" });
+      // 閉じるもの・止めるものが何も無ければ、設定でオンのときだけ終了する（ファイルの選択ダイアログの間は来ない）
+      return state.settings.escQuits ? transition(state, { type: "quitClicked" }) : same(state);
     case "quitClicked":
       if (isBusy(state) || state.modal.type !== "none" || state.phase === "starting") return same({ ...state, menu: null });
       return { state: { ...state, menu: null }, effects: [{ type: "quit" }] };
@@ -776,6 +887,49 @@ export function transition(state: State, event: Event): Result {
       return {
         state: { ...state, modal: { ...modal, busy: true } },
         effects: [{ type: "setShellMenu", target: event.target, enabled: !modal.shellMenu[event.target].pointsHere }],
+      };
+    }
+    case "settingToggled": {
+      if (state.modal.type !== "settings") return same(state);
+      const settings = { ...state.settings, [event.key]: !state.settings[event.key] };
+      return { state: { ...state, settings }, effects: [{ type: "saveSettings", settings }] };
+    }
+    case "recentClicked":
+      if (state.phase !== "empty" && state.phase !== "ready") return same({ ...state, menu: null });
+      if (state.modal.type !== "none") return same({ ...state, menu: null });
+      return requestOpen({ ...state, menu: null }, event.path);
+    case "contextMenuRequested":
+      return openContextMenu(state, event.area, event.id, event.x, event.y);
+    case "contextMenuClosed":
+      return same({ ...state, contextMenu: null });
+    case "contextMenuChosen":
+      return onContextAction(state, event.action);
+    case "copied":
+      // 英字で終わる名前（GUID）は、メニューの項目と同じく空けて続ける
+      return same(withNotice(state, "info", `${event.what}${/[A-Za-z0-9]$/.test(event.what) ? " " : ""}をコピーしました`));
+    case "unityMetaChosen": {
+      const modal = state.modal;
+      if (modal.type !== "unityMeta" || state.phase !== "ready") return same(state);
+      if (event.choice === "cancel") return same({ ...state, modal: { type: "none" } });
+      const withMeta = event.choice === "withMeta";
+      // .meta も出すなら、設定もオンにする（Unity のプロジェクトへ入れるなら、以後も要るため）
+      const settings = withMeta ? { ...state.settings, includeMeta: true } : state.settings;
+      const request: ExtractRequest = withMeta
+        ? { ...modal.request, includeMeta: true }
+        : { ...modal.request, unityChecked: true };
+      const effects: Effect[] = [{ type: "extract", request }];
+      if (withMeta) effects.push({ type: "saveSettings", settings });
+      return {
+        state: {
+          ...state,
+          settings,
+          modal: { type: "none" },
+          phase: "extracting",
+          progress: null,
+          cancelling: false,
+          extracting: request,
+        },
+        effects,
       };
     }
     case "shellMenuFailed": {
@@ -825,6 +979,12 @@ export function transition(state: State, event: Event): Result {
         ...state,
         expanded: open ? state.expanded.filter((i) => i !== event.id) : [...state.expanded, event.id],
       });
+    }
+    case "resizeEnded": {
+      const s = state.settings;
+      if (s.treeWidth === state.treeWidth && s.previewWidth === state.previewWidth) return same(state);
+      const settings = { ...s, treeWidth: state.treeWidth, previewWidth: state.previewWidth };
+      return { state: { ...state, settings }, effects: [{ type: "saveSettings", settings }] };
     }
     case "treeResized":
       return same({ ...state, treeWidth: Math.round(Math.min(600, Math.max(140, event.width))) });
@@ -902,11 +1062,11 @@ export function transition(state: State, event: Event): Result {
       return select(state, [], null, null);
     case "listKey":
       return onListKey(state, event.key, event.shift, event.page);
-    case "sortClicked":
-      return same({
-        ...state,
-        sort: { key: event.key, desc: state.sort.key === event.key ? !state.sort.desc : false },
-      });
+    case "sortClicked": {
+      const sort = { key: event.key, desc: state.sort.key === event.key ? !state.sort.desc : false };
+      const settings = { ...state.settings, sort };
+      return { state: { ...state, sort, settings }, effects: [{ type: "saveSettings", settings }] };
+    }
     case "filterChanged":
       return same({ ...state, filter: event.text, selection: [], anchor: null, focus: null, preview: null });
 

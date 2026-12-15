@@ -7,6 +7,16 @@ export interface Settings {
   includeMeta: boolean;
   /** 展開先の下にパッケージ名のフォルダを作る */
   packageFolder: boolean;
+  /** 左のツリーの幅（px） */
+  treeWidth: number;
+  /** 右のプレビューの幅（px） */
+  previewWidth: number;
+  /** 一覧の並べ方 */
+  sort: { key: "name" | "size" | "type" | "mtime" | "guid"; desc: boolean };
+  /** 新しい版を自動で確かめる（Setup で入れた版だけ） */
+  checkUpdates: boolean;
+  /** 閉じるものが何も無いとき、Esc で終了する */
+  escQuits: boolean;
 }
 
 export interface BuildInfo {
@@ -40,6 +50,8 @@ export interface Context {
   startupPath: string | null;
   /** ダウンロードまで済んだ新しい版 */
   update: string | null;
+  /** 最近開いたファイル（新しい順） */
+  recent: string[];
 }
 
 export interface NodeDto {
@@ -75,6 +87,8 @@ export interface PackageDto {
   /** 開いたものが zip */
   zip: boolean;
   notices: { kind: "info" | "error"; text: string }[];
+  /** 開いたあとの、最近開いたファイル（新しい順） */
+  recent: string[];
 }
 
 /** zip の中の unitypackage を開いたときに足すノード（番号は start から続く） */
@@ -102,10 +116,14 @@ export interface ExtractRequest {
   includeMeta: boolean;
   packageFolder: boolean;
   onConflict: OnConflict;
+  /** Unity のプロジェクトの中へ .meta なしで出すことを、確かめ済み */
+  unityChecked?: boolean;
 }
 
 export type ExtractOutcome =
   | { kind: "conflicts"; count: number; samples: string[] }
+  /** 展開先が Unity のプロジェクトの中で、.meta を出さない設定 */
+  | { kind: "unityProject"; root: string }
   | { kind: "done"; written: number; skipped: number; missing: number; dest: string };
 
 export interface DragRequest {

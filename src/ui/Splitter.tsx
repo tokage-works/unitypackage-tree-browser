@@ -31,6 +31,8 @@ export function Splitter({
         onEvent(toEvent(side === "left" ? s.width + dx : s.width - dx));
       }}
       onPointerUp={() => {
+        // 離したときだけ、幅を保存してもらう
+        if (start.current) onEvent({ type: "resizeEnded" });
         start.current = null;
       }}
       onPointerCancel={() => {

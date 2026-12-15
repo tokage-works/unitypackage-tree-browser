@@ -110,6 +110,7 @@ const pid = startHidden(exe, {
 });
 
 let page;
+let third = 0;
 try {
   page = await connectPage(port, {
     ready: "typeof window.__uptbState === 'function' && window.__uptbState().phase !== 'starting'",
@@ -333,6 +334,44 @@ try {
   s = await state();
   check(s.folder === s.pkg.children[sampleId][0], `ツリー：右で開いて最初の子へ（${name(s.folder)}）`);
 
+  // 右クリックメニュー：一覧の行に出し、GUID をコピーする（確かめたあと、元のクリップボードの文字を戻す）
+  s = await state();
+  const guidRow = s.pkg.children[s.folder].find((i) => !s.pkg.nodes[i].dir && s.pkg.nodes[i].guid);
+  await dispatch({ type: "contextMenuRequested", area: "list", id: guidRow, x: 300, y: 200 });
+  await sleep(150);
+  const menuItems = await page.run("[...document.querySelectorAll('.context-menu button')].map((b) => b.textContent).join(',')");
+  check(menuItems === "開く,展開先へ展開,名前をコピー,パスをコピー,GUID をコピー", `右クリックメニューの項目（${menuItems}）`);
+  await page.shot(join(outDir, "15-context-menu.png"));
+  const saved = join(work, "clipboard.txt");
+  const ps = (command) => spawnSync("powershell", ["-NoProfile", "-Command", command], { encoding: "utf8" });
+  ps(`Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath '${saved}'`);
+  await page.run("[...document.querySelectorAll('.context-menu button')].find((b) => b.textContent === 'GUID をコピー').click()");
+  s = await until((s) => s.notices.some((n) => n.text === "GUID をコピーしました"));
+  const copiedGuid = ps("Get-Clipboard -Raw").stdout.trim();
+  check(copiedGuid === s.pkg.nodes[guidRow].guid, `右クリックメニュー：GUID をクリップボードに入れる（${copiedGuid}）`);
+  if (existsSync(saved) && statSync(saved).size > 0) {
+    ps(`Get-Content -Raw -Encoding utf8 -LiteralPath '${saved}' | Set-Clipboard`);
+  }
+  check(s.contextMenu === null && !(await page.run("!!document.querySelector('.context-menu')")), "右クリックメニュー：選んだら閉じる");
+
+  // Unity のプロジェクトへ .meta なしで展開しようとすると、確かめる
+  const project = join(work, "UnityProj");
+  mkdirSync(join(project, "Assets"), { recursive: true });
+  mkdirSync(join(project, "ProjectSettings"), { recursive: true });
+  const unityDest = join(project, "Assets", "Imported");
+  if (s.settings.includeMeta) await dispatch({ type: "includeMetaToggled" });
+  await dispatch({ type: "destChanged", text: unityDest });
+  await dispatch({ type: "destCommitted" });
+  await dispatch({ type: "rowClicked", id: guidRow, ctrl: false, shift: false });
+  await dispatch({ type: "extractSelectedClicked" });
+  s = await until((s) => s.phase === "ready" && s.modal.type === "unityMeta");
+  check((await text("[role=dialog]")).includes("GUID を振り直し"), "Unity のプロジェクト：.meta も出すか聞く");
+  await page.shot(join(outDir, "16-unity.png"));
+  await page.run("[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === '.meta なしで展開').click()");
+  s = await until((s) => s.phase === "ready" && s.extracting === null && s.modal.type === "none");
+  const unityFiles = existsSync(unityDest) ? readdirSync(unityDest) : [];
+  check(unityFiles.length === 1 && !s.settings.includeMeta, `Unity のプロジェクト：.meta なしで展開を選ぶと、そのまま出す（${unityFiles.join(",")}）`);
+
   // バージョン情報
   await dispatch({ type: "filterChanged", text: "" });
   await dispatch({ type: "aboutClicked" });
@@ -370,7 +409,8 @@ try {
   s = await until((s) => s.modal.type === "settings" && s.modal.shellMenu !== null);
   check(!s.modal.shellMenu.unitypackage.pointsHere && !s.modal.shellMenu.zip.pointsHere, "設定：はじめは登録なし");
   const boxes = await page.run("document.querySelectorAll('[aria-label=設定] input[type=checkbox]').length");
-  check(boxes === 2, `設定：.unitypackage と .zip の2つ（${boxes}）`);
+  // 右クリックメニューの .unitypackage・.zip と、動作の「新しい版を確かめる」「Esc で終了する」
+  check(boxes === 4, `設定：チェックが4つ（${boxes}）`);
   await page.run("document.querySelector('[aria-label=設定] input[type=checkbox]').click()");
   s = await until((s) => s.modal.type === "settings" && !s.modal.busy && s.modal.shellMenu?.unitypackage.pointsHere);
   check(!s.modal.shellMenu.zip.pointsHere, "設定：.unitypackage を入れても .zip は入らない");
@@ -523,18 +563,57 @@ try {
 
   check(page.errors.length === 0, `画面のエラーなし ${page.errors.join(" / ")}`);
 
-  // 閉じるものが何も無ければ、Esc で終了する
-  await dispatch({ type: "escapePressed" }).catch(() => {});
-  let alive = true;
-  for (let i = 0; i < 30 && alive; i++) {
-    await sleep(100);
-    try {
-      process.kill(pid, 0);
-    } catch {
-      alive = false;
+  const exited = async (p, seconds = 3) => {
+    for (let i = 0; i < seconds * 10; i++) {
+      await sleep(100);
+      try {
+        process.kill(p, 0);
+      } catch {
+        return true;
+      }
     }
-  }
-  check(!alive, "Esc で終了する");
+    return false;
+  };
+  // 閉じるものが何も無くても、既定では Esc で終了しない
+  await dispatch({ type: "escapePressed" });
+  check(!(await exited(pid, 1)), "既定では Esc で終了しない");
+  // 設定でオンにすると、Esc で終了する
+  await dispatch({ type: "settingsClicked" });
+  await dispatch({ type: "settingToggled", key: "escQuits" });
+  await dispatch({ type: "escapePressed" });
+  s = await until((s) => s.modal.type === "none" && s.settings.escQuits);
+  await dispatch({ type: "escapePressed" }).catch(() => {});
+  check(await exited(pid), "設定でオンにすると Esc で終了する");
+
+  // 次の起動：ウィンドウの位置と大きさ、最近のファイルを戻す。
+  // 覚えた位置を書き換えて起動し、終了したときに同じ値を書き戻せば、戻せている
+  const windowJson = join(work, "profile", "config", "window.json");
+  check(existsSync(windowJson), "終了するとウィンドウの位置と大きさを書く");
+  const placed = { left: 60, top: 60, right: 960, bottom: 700, maximized: false };
+  writeFileSync(windowJson, JSON.stringify(placed));
+  third = startHidden(exe, {
+    show: SW_SHOWNOACTIVATE,
+    env: { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, UPTB_PROFILE: join(work, "profile") },
+  });
+  page.close();
+  page = await connectPage(port, {
+    ready: "typeof window.__uptbState === 'function' && window.__uptbState().phase !== 'starting'",
+  });
+  s = await state();
+  check(
+    s.recent[0]?.endsWith("one.zip") && s.recent.some((p) => p.endsWith("set.zip")) && s.recent.length <= 5,
+    `最近開いたファイルを戻す（${s.recent.map((p) => p.split("\\").at(-1)).join(",")}）`,
+  );
+  check(s.settings.escQuits, "設定を戻す（Esc で終了する）");
+  await dispatch({ type: "menuClicked", menu: "file" });
+  await sleep(150);
+  const recentItems = await page.run("[...document.querySelectorAll('.menubar__item')].map((b) => b.textContent)");
+  check(recentItems.some((t) => t.startsWith("1 one.zip")), "ファイルのメニューに最近のファイル");
+  await page.shot(join(outDir, "17-recent.png"));
+  await dispatch({ type: "quitClicked" });
+  check(await exited(third), "メニューの「終了」で終了する");
+  const again = existsSync(windowJson) ? JSON.parse(readFileSync(windowJson, "utf8")) : null;
+  check(JSON.stringify(again) === JSON.stringify(placed), `ウィンドウの位置と大きさを戻す（${JSON.stringify(again)}）`);
 } catch (e) {
   failures.push(String(e));
   console.error(e);
@@ -543,10 +622,12 @@ try {
     await page.shot(join(outDir, "last.png")).catch(() => {});
     page.close();
   }
-  try {
-    closeWindow(pid);
-  } catch {
-    // Esc で終わっていれば、閉じるウィンドウは無い
+  for (const p of [pid, third]) {
+    try {
+      if (p) closeWindow(p);
+    } catch {
+      // 終わっていれば、閉じるウィンドウは無い
+    }
   }
   await sleep(1500);
   rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });

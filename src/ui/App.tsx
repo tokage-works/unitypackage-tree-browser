@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useRootPresenter } from "../app/presenter";
 import { viewModel } from "../app/viewmodel";
+import { ContextMenu } from "./ContextMenu";
 import { Dialogs } from "./Dialogs";
 import { DestBar } from "./DestBar";
 import { EmptyState } from "./EmptyState";
@@ -70,6 +71,7 @@ export function App() {
         )}
       </main>
       <StatusBar props={vm.status} onEvent={dispatch} />
+      {vm.contextMenu && <ContextMenu props={vm.contextMenu} onEvent={dispatch} />}
       <Dialogs modal={vm.modal} settings={vm.settings} version={vm.status.version} onEvent={dispatch} />
       {vm.dropOverlay && <div className="drop-overlay">ここに落とすと開きます</div>}
     </div>

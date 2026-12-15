@@ -6,15 +6,17 @@
 //! 入れるのは、画面のボタン（`apply_after_exit` のあとアプリを終える）か、次の起動（`apply_pending_on_startup`）。
 //! Velopack の起動時の自動適用は使わない（2つ目の起動でも適用が始まり、1つ目のプロセスを止めてしまうため）。
 //!
+//! 設定の「新しい版を自動で確かめる」（`check_updates`）を外すと、確かめに行かない。
 //! 失敗は画面に出さず、ログに種類の名前だけを残す（URL やエラーの本文は書かない）。
 
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use velopack::sources::GithubSource;
 use velopack::{Error, UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
+use crate::commands::AppState;
 use crate::log;
 
 /// 更新の取得元（GitHub のリポジトリの Releases）。Cargo.toml の repository の値
@@ -25,6 +27,8 @@ pub const EVENT_UPDATE_READY: &str = "update-ready";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
 /// 確認の間隔（ダウンロードまで済むまで繰り返す）
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 設定で確認を止めているとき、設定が変わったかを見る間隔
+const DISABLED_POLL: Duration = Duration::from_secs(60);
 
 /// Velopack の起動時の処理。main の最初に呼ぶ。
 /// インストールやアンインストールのときに Velopack から呼ばれたら、ここで終了する
@@ -84,6 +88,10 @@ impl Updater {
         std::thread::spawn(move || {
             std::thread::sleep(FIRST_CHECK_DELAY);
             loop {
+                if !enabled(&app) {
+                    std::thread::sleep(DISABLED_POLL);
+                    continue;
+                }
                 if let Some(version) = updater.check_and_download() {
                     let _ = app.emit(EVENT_UPDATE_READY, version);
                     return;
@@ -159,6 +167,16 @@ fn error_kind(err: &Error) -> &'static str {
     }
 }
 
+/// 設定で、新しい版を自動で確かめることになっているか
+fn enabled(app: &AppHandle) -> bool {
+    app.try_state::<AppState>().is_none_or(|state| {
+        state
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check_updates
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

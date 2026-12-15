@@ -41,6 +41,23 @@ export function Dialogs({
             Windows 11 では「その他のオプションを確認」（Shift+F10）の中に出ます。今のユーザーだけに登録し、管理者の権限は要りません。Unity で開く関連付けは変えません。
           </p>
           {settings.working && <p className="dialog__note">確かめています…</p>}
+          <h3 className="dialog__section">動作</h3>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={settings.checkUpdates}
+              onChange={() => onEvent({ type: "settingToggled", key: "checkUpdates" })}
+            />
+            新しい版を自動で確かめる（Setup で入れた版だけ。GitHub に問い合わせます）
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={settings.escQuits}
+              onChange={() => onEvent({ type: "settingToggled", key: "escQuits" })}
+            />
+            閉じるものが何も無いとき、Esc で終了する
+          </label>
           <div className="dialog__buttons">
             <button type="button" className="button is-primary" onClick={() => onEvent({ type: "modalClosed" })}>
               閉じる
@@ -77,6 +94,34 @@ export function Dialogs({
           <div className="dialog__buttons">
             <button type="button" className="button is-primary" onClick={() => onEvent({ type: "modalClosed" })}>
               閉じる
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (modal.type === "unityMeta") {
+    return (
+      <div className="modal">
+        <div className="dialog" role="dialog" aria-label="Unity のプロジェクトへの展開">
+          <h2 className="dialog__title">.meta も出しますか？</h2>
+          <p>展開先は Unity のプロジェクトの中です（{modal.root}）。</p>
+          <p>
+            .meta を出さずに入れると、Unity が GUID を振り直し、Prefab とマテリアル・テクスチャなどのつながりが切れます。
+          </p>
+          <div className="dialog__buttons">
+            <button
+              type="button"
+              className="button is-primary"
+              onClick={() => onEvent({ type: "unityMetaChosen", choice: "withMeta" })}
+            >
+              .meta も出して展開（以後も出す）
+            </button>
+            <button type="button" className="button" onClick={() => onEvent({ type: "unityMetaChosen", choice: "withoutMeta" })}>
+              .meta なしで展開
+            </button>
+            <button type="button" className="button" onClick={() => onEvent({ type: "unityMetaChosen", choice: "cancel" })}>
+              やめる
             </button>
           </div>
         </div>

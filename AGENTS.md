@@ -25,6 +25,12 @@ Explzhのように、そのままエクスプローラー風で表示、DnDで�
   - 名前は UTF-8 として正しければ UTF-8、違えば Shift_JIS。zip かどうかは先頭のバイトで決める。パスワード付きは読まない。zip の crate は C のコードを入れない機能だけ（deflate・deflate64・bzip2）
   - 解いた tar を一時フォルダー（`<プロセス番号>\packages\`）に書き、中身の位置を覚えて、プレビューと展開はそこから読む。zip の中の unitypackage は必ず（gzip を頭から読み直すと zip も読み直すため）、直接開いた unitypackage は 256 MiB 以上で空きが大きさ×4＋1GB あるときだけ（書けなければ今の方式に戻る）。パッケージを閉じたら消す（`session::Loaded` の Drop）
   - 右クリックメニューは `.unitypackage` と `.zip` を別に切り替える。`.zip` は既定では登録しない
+- 一般の利用者向けの決まり
+  - Esc で終了するのは、設定 `escQuits` がオンのときだけ（既定はオフ。誤って閉じないため）
+  - 展開先が Unity のプロジェクトの中（`core/src/unity.rs`）で .meta を出さない設定なら、`extract` が `unityProject` を返し、画面が .meta も出すかを聞く。ドラッグは落とす先が分からないので聞かない
+  - 最近開いたファイルは `recent.json`（Rust だけが書く）。settings.json に入れないのは、画面が設定を丸ごと書き戻すたびに、ほかのウィンドウが足した分を消さないため
+  - ウィンドウの位置と大きさは `window.json` に自分で書く（`window_state.rs`。`GetWindowPlacement`・`SetWindowPlacement`）。tauri-plugin-window-state は置き場が固定で、確認用の起動（`UPTB_PROFILE`）がユーザーの値を書き換えるため使わない
+  - 右クリックメニューのコピーは Rust の `copy_text`（`win::set_clipboard_text`）
 - `pathname` の `..`・絶対パスは展開しない。Windows で使えない文字・名前は置き換える（`core/src/sanitize.rs`）
 - エクスプローラーへのドラッグは、選んだものを `%TEMP%\unitypackage-tree-browser\<プロセス番号>\drag\` に書き出してから、`SHCreateDataObject` ＋ `SHDoDragDrop` で始める。書き出している間にボタンが離されたら始めない。一時フォルダは次の起動時に消す
 - 画面は Root（`src/app/`）の状態機械が唯一の仲介役。View は props を描き、操作を親へ上げるだけ

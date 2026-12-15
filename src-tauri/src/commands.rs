@@ -17,12 +17,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use uptb_core::extract::{self, Options};
 use uptb_core::session::{self, OpenOptions, Session};
-use uptb_core::tree::{self, Kind};
+use uptb_core::tree::{self, Kind, Origin};
+use uptb_core::unity;
 
 use crate::messages::{describe_io, extract_message, inner_message, open_message};
 use crate::settings::{self, Settings};
 use crate::update::Updater;
-use crate::{log, win};
+use crate::{log, recent, win};
 
 pub const EVENT_PROGRESS: &str = "job-progress";
 
@@ -42,6 +43,10 @@ impl std::ops::Deref for Package {
 
 pub struct AppState {
     pub config_path: PathBuf,
+    /// 最近開いたファイル（recent.rs）
+    pub recent_path: PathBuf,
+    /// ウィンドウの位置と大きさ（window_state.rs）
+    pub window_path: PathBuf,
     pub settings: Mutex<Settings>,
     /// 設定ファイルを読めなかった（ロック・権限）ときは false。上書きで消さないため
     pub settings_writable: bool,
@@ -160,6 +165,8 @@ pub struct Context {
     startup_path: Option<String>,
     /// ダウンロードまで済んだ新しい版（画面が知らせを受ける前に済んでいた場合）
     update: Option<String>,
+    /// 最近開いたファイル（新しい順）
+    recent: Vec<String>,
 }
 
 #[tauri::command(async)]
@@ -176,6 +183,7 @@ pub fn get_context(state: State<'_, AppState>, app: AppHandle) -> Result<Context
             notices: std::mem::take(&mut *lock(&state.notices)),
             startup_path: lock(&state.startup_path).take(),
             update: state.updater.ready_version(),
+            recent: recent::load(&state.recent_path),
         })
     })
 }
@@ -257,6 +265,8 @@ pub struct PackageDto {
     zip: bool,
     /// 画面に出すお知らせ（zip の中の unitypackage を開けなかった、など）
     notices: Vec<NoticeDto>,
+    /// 開いたあとの、最近開いたファイル
+    recent: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -307,6 +317,7 @@ fn package_dto(p: &Package, size: u64, notices: Vec<NoticeDto>) -> PackageDto {
         issues: issues_dto(&p.tree.issues),
         zip: p.zip.is_some(),
         notices,
+        recent: Vec::new(),
     }
 }
 
@@ -391,7 +402,8 @@ pub fn open_package(
             path,
             session,
         };
-        let dto = package_dto(&package, size, notices);
+        let mut dto = package_dto(&package, size, notices);
+        dto.recent = recent::push(&state.recent_path, &dto.path);
         *lock(&state.package) = Some(Arc::new(package));
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.set_title(&format!("{name} - {}", crate::TITLE));
@@ -510,6 +522,9 @@ pub struct ExtractRequest {
     #[serde(default)]
     package_folder: bool,
     on_conflict: OnConflict,
+    /// Unity のプロジェクトの中へ .meta なしで出すことを、確かめ済み
+    #[serde(default)]
+    unity_checked: bool,
 }
 
 #[derive(Serialize)]
@@ -517,6 +532,8 @@ pub struct ExtractRequest {
 pub enum ExtractOutcome {
     /// 既にあるファイルがある（`on_conflict` が Ask のとき）
     Conflicts { count: usize, samples: Vec<String> },
+    /// 展開先が Unity のプロジェクトの中で、.meta を出さない設定（`unity_checked` が false のとき）
+    UnityProject { root: String },
     Done {
         written: u64,
         skipped: u64,
@@ -548,6 +565,18 @@ pub fn extract(
         let items = extract::plan(&package.tree, request.base, &request.ids);
         if items.is_empty() {
             return Err("展開するものを選んでください".into());
+        }
+        // .meta を出さずに Unity のプロジェクトへ入れると、GUID が振り直されてつながりが切れる
+        if !request.include_meta
+            && !request.unity_checked
+            && items
+                .iter()
+                .any(|i| matches!(i.origin, Origin::Asset { .. }))
+            && let Some(root) = unity::project_of(&dest)
+        {
+            return Ok(ExtractOutcome::UnityProject {
+                root: root.display().to_string(),
+            });
         }
         if request.on_conflict == OnConflict::Ask {
             let found = extract::conflicts(&items, &package, &dest, request.include_meta);
@@ -1686,13 +1715,28 @@ pub fn apply_update(state: State<'_, AppState>, app: AppHandle) -> Result<(), St
         return Err("ほかのウィンドウを閉じてから、もう一度押してください".into());
     }
     state.updater.apply_after_exit()?;
+    crate::remember_window(&app);
     app.exit(0);
     Ok(())
+}
+
+/// 文字列をクリップボードに入れる（右クリックメニューの「名前をコピー」など）
+#[tauri::command(async)]
+pub fn copy_text(text: String) -> Result<(), String> {
+    if text.len() > 64 * 1024 {
+        return Err("コピーするには長すぎます".into());
+    }
+    if win::set_clipboard_text(&text) {
+        Ok(())
+    } else {
+        Err("クリップボードに入れられませんでした。もう一度お試しください".into())
+    }
 }
 
 /// アプリを終える（ESC・メニューの「終了」）
 #[tauri::command]
 pub fn quit(app: AppHandle) {
+    crate::remember_window(&app);
     app.exit(0);
 }
 

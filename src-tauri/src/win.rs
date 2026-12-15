@@ -4,6 +4,7 @@
 //! - エクスプローラーへのドラッグ（SHCreateDataObject ＋ SHDoDragDrop）
 //! - ファイルを関連付けで開く・フォルダを開く（ShellExecuteW）
 //! - 空き容量（GetDiskFreeSpaceExW）・タイムゾーン（GetTimeZoneInformation）
+//! - クリップボード（SetClipboardData）・ウィンドウの置き場（Get/SetWindowPlacement）
 
 use std::path::Path;
 
@@ -399,4 +400,103 @@ pub fn utc_offset() -> i64 {
     }
     // Bias は「UTC = 地域の時刻 + Bias（分）」
     -bias * 60
+}
+
+/// 文字列をクリップボードに入れる。ほかのアプリが開いていると失敗するので、少し待って数回やり直す
+pub fn set_clipboard_text(text: &str) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    for attempt in 0..10u64 {
+        // SAFETY: 所有者のウィンドウなしで開く。開けたら必ず CloseClipboard で閉じる
+        if unsafe { OpenClipboard(None) }.is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(20 + attempt * 10));
+            continue;
+        }
+        // SAFETY: GlobalAlloc の領域は bytes の大きさで、wide をちょうど写す。
+        // SetClipboardData が成功したら、領域の持ち主はシステムになるので解放しない
+        let ok = unsafe {
+            let _ = EmptyClipboard();
+            match GlobalAlloc(GMEM_MOVEABLE, bytes) {
+                Ok(mem) => {
+                    let dst = GlobalLock(mem) as *mut u16;
+                    if dst.is_null() {
+                        let _ = GlobalFree(Some(mem));
+                        false
+                    } else {
+                        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                        let _ = GlobalUnlock(mem);
+                        let set =
+                            SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(mem.0)));
+                        if set.is_err() {
+                            let _ = GlobalFree(Some(mem));
+                        }
+                        set.is_ok()
+                    }
+                }
+                Err(_) => false,
+            }
+        };
+        // SAFETY: 上で開いたクリップボードを閉じる
+        let _ = unsafe { CloseClipboard() };
+        return ok;
+    }
+    false
+}
+
+/// ウィンドウの置き場（最大化する前の位置と大きさ。画面の座標の物理ピクセル）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Placement {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub maximized: bool,
+}
+
+/// 今のウィンドウの置き場。最大化・最小化していても、元に戻したときの位置と大きさを返す
+pub fn window_placement(hwnd: HWND) -> Option<Placement> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SW_SHOWMAXIMIZED, WINDOWPLACEMENT,
+    };
+    let mut wp = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: wp は length を埋めた WINDOWPLACEMENT
+    unsafe { GetWindowPlacement(hwnd, &mut wp) }.ok()?;
+    let r = wp.rcNormalPosition;
+    Some(Placement {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+    })
+}
+
+/// 隠したままのウィンドウを、覚えた位置と大きさに置く（最大化は表示するときに別に行う）。
+/// 画面の外になるときは、Windows が見える所へ寄せる
+pub fn set_window_placement(hwnd: HWND, p: &Placement) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SetWindowPlacement, WINDOWPLACEMENT};
+    let wp = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        showCmd: SW_HIDE.0 as u32,
+        rcNormalPosition: RECT {
+            left: p.left,
+            top: p.top,
+            right: p.right,
+            bottom: p.bottom,
+        },
+        ..Default::default()
+    };
+    // SAFETY: wp は length を埋めた WINDOWPLACEMENT
+    unsafe { SetWindowPlacement(hwnd, &wp) }.is_ok()
 }

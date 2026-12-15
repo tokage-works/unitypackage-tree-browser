@@ -3,9 +3,13 @@ import type { ViewModel } from "../app/viewmodel";
 
 interface Item {
   label: string;
-  shortcut?: string;
+  shortcut?: string | null;
   enabled: boolean;
   event: Event;
+  /** マウスを載せたときに出す文（最近のファイルのパス） */
+  title?: string;
+  /** 前に区切りの線を引く */
+  separator?: boolean;
 }
 
 /** メニューバー。どのメニューが開いているかは状態機械が決める */
@@ -16,15 +20,25 @@ export function MenuBar({ props, onEvent }: { props: ViewModel["menu"]; onEvent:
       label: "ファイル(F)",
       items: [
         { label: "開く…", shortcut: "Ctrl+O", enabled: props.canOpen, event: { type: "openClicked" } },
+        ...props.recent.map(
+          (r, i): Item => ({
+            label: r.label,
+            title: r.path,
+            enabled: props.canOpen,
+            event: { type: "recentClicked", path: r.path },
+            separator: i === 0,
+          }),
+        ),
         // 選んだものがあればそれだけ、無ければすべてを、展開先のバーのフォルダーへ
         {
           label: "展開先へ展開",
           shortcut: "Ctrl+E",
           enabled: props.canExtractToDest,
           event: { type: "extractShortcutPressed" },
+          separator: props.recent.length > 0,
         },
         { label: "設定…", enabled: props.canSettings, event: { type: "settingsClicked" } },
-        { label: "終了", shortcut: "Esc", enabled: props.canQuit, event: { type: "quitClicked" } },
+        { label: "終了", shortcut: props.quitShortcut, enabled: props.canQuit, event: { type: "quitClicked" } },
       ],
     },
     {
@@ -48,17 +62,20 @@ export function MenuBar({ props, onEvent }: { props: ViewModel["menu"]; onEvent:
           {props.open === m.id && (
             <div className="menubar__items" role="menu">
               {m.items.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  role="menuitem"
-                  className="menubar__item"
-                  disabled={!item.enabled}
-                  onClick={() => onEvent(item.event)}
-                >
-                  <span>{item.label}</span>
-                  {item.shortcut && <span className="menubar__shortcut">{item.shortcut}</span>}
-                </button>
+                <div key={`${item.label}|${item.title ?? ""}`}>
+                  {item.separator && <div className="context-menu__separator" />}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menubar__item"
+                    title={item.title}
+                    disabled={!item.enabled}
+                    onClick={() => onEvent(item.event)}
+                  >
+                    <span className="menubar__label">{item.label}</span>
+                    {item.shortcut && <span className="menubar__shortcut">{item.shortcut}</span>}
+                  </button>
+                </div>
               ))}
             </div>
           )}

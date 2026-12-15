@@ -1,11 +1,13 @@
 mod commands;
 mod log;
 mod messages;
+mod recent;
 mod settings;
 mod shell;
 mod shell_menu;
 mod update;
 mod win;
+mod window_state;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -16,7 +18,7 @@ use std::time::Duration;
 
 use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::commands::AppState;
 use crate::settings::Loaded;
@@ -54,6 +56,7 @@ pub fn run() {
             commands::apply_update,
             commands::shell_menu_status,
             commands::set_shell_menu,
+            commands::copy_text,
             commands::quit,
         ])
         .setup(|app| {
@@ -63,6 +66,7 @@ pub fn run() {
             install_crash_log(dirs.log.clone());
 
             let config_path = dirs.config.join("settings.json");
+            let window_path = dirs.config.join("window.json");
             let mut notices = Vec::new();
             let mut writable = true;
             let loaded = match settings::load(&config_path, &log::now_stamp()) {
@@ -99,6 +103,8 @@ pub fn run() {
                 updater.apply_pending_on_startup();
             }
             app.manage(AppState {
+                recent_path: dirs.config.join("recent.json"),
+                window_path: window_path.clone(),
                 config_path,
                 settings: Mutex::new(loaded),
                 settings_writable: writable,
@@ -115,6 +121,10 @@ pub fn run() {
             });
             update::Updater::spawn_checks(app.handle().clone(), updater);
 
+            // 前に閉じたときの位置と大きさ。ほかのウィンドウが開いていれば、重ならないようにずらす
+            let placement = window_state::load(&window_path)
+                .map(|p| window_state::cascade(p, running.len().saturating_sub(1)));
+            let maximized = placement.is_some_and(|p| p.maximized);
             let shown = Arc::new(AtomicBool::new(false));
             let shown_by_load = shown.clone();
             let mut builder =
@@ -133,16 +143,33 @@ pub fn run() {
                         && !shown_by_load.swap(true, Ordering::SeqCst)
                     {
                         let _ = w.show();
+                        if maximized {
+                            let _ = w.maximize();
+                        }
                         let _ = w.set_focus();
                     }
                 })
                 .build()?;
             shell::harden(&window);
+            if let (Some(p), Ok(hwnd)) = (placement, window.hwnd()) {
+                win::set_window_placement(windows::Win32::Foundation::HWND(hwnd.0), &p);
+            }
+            let handle = app.handle().clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { .. } = event {
+                    remember_window(&handle);
+                }
+            });
             // 読み込みの知らせが来なくても、3秒後には表示する。
             // 30秒たっても読み込めなければ、WebView2 ランタイムが無いか壊れている
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
-                let _ = window.show();
+                if !window.is_visible().unwrap_or(true) {
+                    let _ = window.show();
+                    if maximized {
+                        let _ = window.maximize();
+                    }
+                }
                 std::thread::sleep(Duration::from_secs(27));
                 if !shown.load(Ordering::SeqCst) {
                     log::failure("app.start", "webview_timeout");
@@ -166,6 +193,19 @@ pub fn run() {
                 "起動できませんでした。Microsoft Edge WebView2 ランタイムが入っているか確かめてください。",
             );
         }
+    }
+}
+
+/// 閉じる前に、ウィンドウの位置と大きさを覚える（閉じるボタン・メニューの「終了」・Esc・更新のための終了）
+pub(crate) fn remember_window(app: &AppHandle) {
+    let (Some(window), Some(state)) = (app.get_webview_window("main"), app.try_state::<AppState>())
+    else {
+        return;
+    };
+    if let Ok(hwnd) = window.hwnd()
+        && let Some(p) = win::window_placement(windows::Win32::Foundation::HWND(hwnd.0))
+    {
+        window_state::save(&state.window_path, &p);
     }
 }
 

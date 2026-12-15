@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Event, initialState, PREVIEW_DELAY, type State, transition } from "./machine";
-import type { ExtractRequest, NodeDto, PackageDto } from "./types";
+import type { ExtractRequest, NodeDto, PackageDto, Settings } from "./types";
 import { formatSize, versionLabel, viewModel } from "./viewmodel";
 
 function node(parent: number, name: string, dir: boolean, extra: Partial<NodeDto> = {}): NodeDto {
@@ -41,6 +41,18 @@ const PKG: PackageDto = {
   issues: { unsafePaths: 0, duplicates: 0, noPathname: 0 },
   zip: false,
   notices: [],
+  recent: [],
+};
+
+const SETTINGS: Settings = {
+  dest: "C:\\out",
+  includeMeta: false,
+  packageFolder: false,
+  treeWidth: 240,
+  previewWidth: 320,
+  sort: { key: "name", desc: false },
+  checkUpdates: true,
+  escQuits: false,
 };
 
 function run(state: State, ...events: Event[]) {
@@ -56,7 +68,7 @@ function run(state: State, ...events: Event[]) {
 
 const context = (startupPath: string | null = null): Event => ({
   type: "contextLoaded",
-  context: { version: "0.1.0", build: null, settings: { dest: "C:\\out", includeMeta: false, packageFolder: false }, notices: [], startupPath, update: null },
+  context: { version: "0.1.0", build: null, settings: SETTINGS, notices: [], startupPath, update: null, recent: [] },
 });
 
 function opened(): State {
@@ -416,7 +428,7 @@ describe("設定（右クリックのメニュー）", () => {
 });
 
 describe("ESC", () => {
-  it("開いているものを順に閉じ、何も無ければ終了する", () => {
+  it("開いているものを順に閉じ、何も無ければ、設定でオンのときだけ終了する", () => {
     let r = run(opened(), { type: "menuClicked", menu: "file" }, { type: "escapePressed" });
     expect(r.state.menu).toBeNull();
     expect(r.effects).toEqual([]);
@@ -426,7 +438,15 @@ describe("ESC", () => {
     r = run(r.state, { type: "filterChanged", text: "abc" }, { type: "escapePressed" });
     expect(r.state.filter).toBe("");
     expect(r.effects).toEqual([]);
-    expect(transition(r.state, { type: "escapePressed" }).effects).toEqual([{ type: "quit" }]);
+    // 既定では終了しない
+    expect(transition(r.state, { type: "escapePressed" }).effects).toEqual([]);
+    const on = run(r.state, { type: "settingsClicked" }, { type: "settingToggled", key: "escQuits" });
+    expect(on.effects).toContainEqual({ type: "saveSettings", settings: { ...SETTINGS, escQuits: true } });
+    const closed = run(on.state, { type: "escapePressed" }).state;
+    expect(closed.modal.type).toBe("none");
+    expect(transition(closed, { type: "escapePressed" }).effects).toEqual([{ type: "quit" }]);
+    expect(viewModel(closed).menu.quitShortcut).toBe("Esc");
+    expect(viewModel(r.state).menu.quitShortcut).toBeNull();
   });
 
   it("処理中は終了せずに中止する", () => {
@@ -570,6 +590,12 @@ describe("zip", () => {
     expect(done.state.pkg?.nodes[2].loaded).toBe(true);
     // 1つだけの子フォルダーはたどる
     expect(done.state.folder).toBe(6);
+    // パスのコピーは、開いた unitypackage の中のパス
+    const copy = run(done.state, { type: "contextMenuRequested", area: "list", id: 7, x: 0, y: 0 }, {
+      type: "contextMenuChosen",
+      action: "copyPath",
+    });
+    expect(copy.effects).toContainEqual({ type: "copyText", text: "Assets/Chara/x.png", what: "パス" });
     // 2回目は読み直さずに移る
     const again = transition(done.state, { type: "treeNodeClicked", id: 2 });
     expect(again.effects).toEqual([]);
@@ -646,5 +672,157 @@ describe("zip", () => {
       pkg: { ...ZIP, notices },
     }).state;
     expect(s.notices.at(-1)?.text).toBe("この zip には unitypackage が入っていません");
+  });
+});
+
+describe("右クリックメニュー", () => {
+  const menu = (s: State) => viewModel(s).contextMenu;
+  const enabled = (s: State) => menu(s)?.items.filter((i) => i.enabled).map((i) => i.action);
+
+  it("選んでいない行は先にその行だけを選び、名前をコピーする", () => {
+    const r = run(opened(), { type: "contextMenuRequested", area: "list", id: 6, x: 10, y: 20 });
+    expect(r.state.selection).toEqual([6]);
+    expect(menu(r.state)).toMatchObject({ x: 10, y: 20 });
+    // GUID の無いものは GUID をコピーできない
+    expect(enabled(r.state)).toEqual(["open", "extract", "copyName", "copyPath"]);
+    const c = transition(r.state, { type: "contextMenuChosen", action: "copyName" });
+    expect(c.state.contextMenu).toBeNull();
+    expect(c.effects).toEqual([{ type: "copyText", text: "readme.txt", what: "名前" }]);
+    expect(transition(c.state, { type: "copied", what: "名前" }).state.notices.at(-1)?.text).toBe("名前をコピーしました");
+  });
+
+  it("選んだものの上なら選択を変えず、全部のパスをコピーする。2つ以上なら開けない", () => {
+    const s = run(
+      opened(),
+      { type: "rowClicked", id: 2, ctrl: false, shift: false },
+      { type: "rowClicked", id: 6, ctrl: true, shift: false },
+      { type: "contextMenuRequested", area: "list", id: 6, x: 0, y: 0 },
+    ).state;
+    expect(s.selection).toEqual([2, 6]);
+    expect(enabled(s)).not.toContain("open");
+    expect(transition(s, { type: "contextMenuChosen", action: "copyPath" }).effects).toEqual([
+      { type: "copyText", text: "Assets/Chara\r\nAssets/readme.txt", what: "パス" },
+    ]);
+  });
+
+  it("GUID のあるものは GUID をコピーできる", () => {
+    const pkg = { ...PKG, nodes: PKG.nodes.map((n, i) => (i === 6 ? { ...n, guid: "0123abcd" } : n)) };
+    const s = run(initialState, context(), { type: "pathsDropped", paths: [PKG.path] }, { type: "packageOpened", pkg }, {
+      type: "contextMenuRequested",
+      area: "list",
+      id: 6,
+      x: 0,
+      y: 0,
+    }).state;
+    expect(transition(s, { type: "contextMenuChosen", action: "copyGuid" }).effects).toEqual([
+      { type: "copyText", text: "0123abcd", what: "GUID" },
+    ]);
+  });
+
+  it("余白では選択を外し、すべて展開だけを出す", () => {
+    const s = run(
+      opened(),
+      { type: "rowClicked", id: 6, ctrl: false, shift: false },
+      { type: "contextMenuRequested", area: "list", id: null, x: 0, y: 0 },
+    ).state;
+    expect(s.selection).toEqual([]);
+    expect(menu(s)?.items.map((i) => i.action)).toEqual(["extractAll"]);
+    const r = transition(s, { type: "contextMenuChosen", action: "extractAll" });
+    expect(r.effects[0]).toMatchObject({ type: "extract", request: { base: 0 } });
+  });
+
+  it("ツリーの行：開くとそのフォルダーへ、展開はそのフォルダーを中身ごと", () => {
+    const s = run(opened(), { type: "contextMenuRequested", area: "tree", id: 2, x: 0, y: 0 }).state;
+    expect(s.selection).toEqual([]);
+    expect(transition(s, { type: "contextMenuChosen", action: "open" }).state.folder).toBe(2);
+    expect(transition(s, { type: "contextMenuChosen", action: "extract" }).effects[0]).toMatchObject({
+      type: "extract",
+      request: { base: 1, ids: [2] },
+    });
+  });
+
+  it("Esc で閉じる。処理中は開く・展開を押せない", () => {
+    const s = run(opened(), { type: "contextMenuRequested", area: "list", id: 6, x: 0, y: 0 }).state;
+    const esc = transition(s, { type: "escapePressed" });
+    expect(esc.state.contextMenu).toBeNull();
+    expect(esc.effects).toEqual([]);
+    const busy = run(opened(), { type: "extractAllClicked" }, { type: "contextMenuRequested", area: "list", id: 6, x: 0, y: 0 });
+    expect(enabled(busy.state)).toEqual(["copyName", "copyPath"]);
+    expect(transition(busy.state, { type: "contextMenuChosen", action: "open" }).effects).toEqual([]);
+  });
+});
+
+describe("Unity のプロジェクトへの展開", () => {
+  const asked = () =>
+    run(opened(), { type: "extractAllClicked" }, { type: "extractFinished", outcome: { kind: "unityProject", root: "C:\\Proj" } })
+      .state;
+
+  it("確かめのダイアログを出す", () => {
+    const s = asked();
+    expect(s.phase).toBe("ready");
+    expect(s.modal).toMatchObject({ type: "unityMeta", root: "C:\\Proj" });
+  });
+
+  it(".meta も出すなら、設定もオンにして同じ依頼をやり直す", () => {
+    const r = transition(asked(), { type: "unityMetaChosen", choice: "withMeta" });
+    expect(r.state.phase).toBe("extracting");
+    expect(r.state.settings.includeMeta).toBe(true);
+    expect(r.effects).toEqual([
+      { type: "extract", request: expect.objectContaining({ includeMeta: true, base: 0 }) },
+      { type: "saveSettings", settings: { ...SETTINGS, includeMeta: true } },
+    ]);
+  });
+
+  it(".meta なしなら確かめ済みとしてやり直し、やめる・Esc では何もしない", () => {
+    const r = transition(asked(), { type: "unityMetaChosen", choice: "withoutMeta" });
+    expect(r.effects).toEqual([{ type: "extract", request: expect.objectContaining({ includeMeta: false, unityChecked: true }) }]);
+    expect(r.state.settings.includeMeta).toBe(false);
+    for (const e of [{ type: "unityMetaChosen", choice: "cancel" } as const, { type: "escapePressed" } as const]) {
+      const c = transition(asked(), e);
+      expect(c.state.modal.type).toBe("none");
+      expect(c.effects).toEqual([]);
+    }
+  });
+});
+
+describe("覚えておくもの", () => {
+  it("起動時に幅・並べ方・最近のファイルを戻す", () => {
+    const settings = { ...SETTINGS, treeWidth: 300, previewWidth: 400, sort: { key: "size" as const, desc: true } };
+    const s = transition(initialState, {
+      type: "contextLoaded",
+      context: { version: "0.1.0", build: null, settings, notices: [], startupPath: null, update: null, recent: ["C:\\a.zip"] },
+    }).state;
+    expect([s.treeWidth, s.previewWidth]).toEqual([300, 400]);
+    expect(s.sort).toEqual({ key: "size", desc: true });
+    expect(viewModel(s).menu.recent).toEqual([{ path: "C:\\a.zip", label: "1 a.zip" }]);
+  });
+
+  it("幅は離したときだけ保存する", () => {
+    const moved = run(opened(), { type: "treeResized", width: 280 }, { type: "previewResized", width: 360 });
+    expect(moved.effects).toEqual([]);
+    const r = transition(moved.state, { type: "resizeEnded" });
+    expect(r.effects).toEqual([{ type: "saveSettings", settings: { ...SETTINGS, treeWidth: 280, previewWidth: 360 } }]);
+    expect(transition(r.state, { type: "resizeEnded" }).effects).toEqual([]);
+  });
+
+  it("並べ方を変えたら保存する", () => {
+    const r = run(opened(), { type: "sortClicked", key: "size" }, { type: "sortClicked", key: "size" });
+    expect(r.effects.at(-1)).toEqual({ type: "saveSettings", settings: { ...SETTINGS, sort: { key: "size", desc: true } } });
+  });
+
+  it("最近のファイルから開き、開いたら一覧を差し替える", () => {
+    const r = run(opened(), { type: "recentClicked", path: "C:\\b.unitypackage" });
+    expect(r.state.phase).toBe("opening");
+    expect(r.effects).toEqual([{ type: "open", path: "C:\\b.unitypackage" }]);
+    const done = transition(r.state, { type: "packageOpened", pkg: { ...PKG, recent: ["C:\\b.unitypackage", PKG.path] } });
+    expect(done.state.recent).toEqual(["C:\\b.unitypackage", PKG.path]);
+  });
+
+  it("新しい版を確かめるかを、設定のダイアログで切り替える", () => {
+    const r = run(opened(), { type: "settingsClicked" }, { type: "settingToggled", key: "checkUpdates" });
+    expect(r.effects).toContainEqual({ type: "saveSettings", settings: { ...SETTINGS, checkUpdates: false } });
+    expect(viewModel(r.state).settings?.checkUpdates).toBe(false);
+    // 設定のダイアログの外では変えない
+    expect(transition(opened(), { type: "settingToggled", key: "checkUpdates" }).effects).toEqual([]);
   });
 });

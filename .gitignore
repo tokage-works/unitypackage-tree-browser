@@ -5,6 +5,8 @@ node_modules/
 __pycache__/
 dist/
 src-tauri/target/
+# CI は CARGO_TARGET_DIR をリポジトリ直下に置く。無視しないと、exe の版の表記が「未コミットの変更あり」になる
+/target/
 src-tauri/gen/
 out/
 *.local.md

@@ -1,6 +1,6 @@
 [package]
 name = "uptb-core"
-version = "0.2.0"
+version = "0.2.1"
 description = "unitypackage の読み込みと展開（Tauri に依存しない）"
 edition.workspace = true
 publish.workspace = true

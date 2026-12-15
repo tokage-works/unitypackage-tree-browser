@@ -115,6 +115,53 @@ export function extOf(name: string): string {
   return dot > 0 ? name.slice(dot).toLowerCase() : "";
 }
 
+/**
+ * 動くコードの種類。script は Unity が読み込むと動くスクリプト、dll はコンパイル済みのコード、
+ * program は Unity の外で（ダブルクリックなどで）動くもの
+ */
+export type CodeKind = "script" | "dll" | "program";
+
+const CODE_KINDS: Record<string, CodeKind> = {
+  ".cs": "script",
+  ".js": "script",
+  ".dll": "dll",
+  ".exe": "program",
+  ".msi": "program",
+  ".bat": "program",
+  ".cmd": "program",
+  ".ps1": "program",
+  ".vbs": "program",
+  ".scr": "program",
+};
+
+/** 動くコードなら、その種類。フォルダーと、zip の中の unitypackage は null */
+export function codeKind(node: NodeDto): CodeKind | null {
+  if (node.dir) return null;
+  return CODE_KINDS[extOf(node.name)] ?? null;
+}
+
+export type CodeCounts = Record<CodeKind, number> & {
+  /** まだ開いていない、zip の中の unitypackage の数（中は数えていない） */
+  unloaded: number;
+};
+
+// ノードの配列は開き直すか中を開くまで変わらないので、配列ごとに数えた結果を覚える
+const countsCache = new WeakMap<NodeDto[], CodeCounts>();
+
+/** パッケージ全体の、動くコードの数 */
+export function codeCounts(pkg: Pkg): CodeCounts {
+  const hit = countsCache.get(pkg.nodes);
+  if (hit) return hit;
+  const out: CodeCounts = { script: 0, dll: 0, program: 0, unloaded: 0 };
+  for (const n of pkg.nodes) {
+    const k = codeKind(n);
+    if (k) out[k]++;
+    else if (n.package && !n.loaded) out.unloaded++;
+  }
+  countsCache.set(pkg.nodes, out);
+  return out;
+}
+
 /** `id` の下にあるすべての番号（`id` は含まない） */
 export function descendants(pkg: Pkg, id: number): number[] {
   const out: number[] = [];

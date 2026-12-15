@@ -15,6 +15,10 @@
   --error-line: #f1b3ba;
   --info-bg: #eaf4fb;
   --info-line: #b6d7ef;
+  /* Windows の警告のお知らせ（黄色の帯）に寄せた色 */
+  --warn-bg: #fff4ce;
+  --warn-line: #e8c55a;
+  --warn-text: #6b4a00;
   font-family: "Segoe UI", "Yu Gothic UI", "Meiryo UI", sans-serif;
   font-size: 12px;
   color: var(--text);
@@ -668,6 +672,21 @@ img {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* スクリプト・DLL などが入っているときの注意。押すとそれだけを一覧に出す */
+.status__warning {
+  padding: 0 6px;
+  border: 1px solid var(--warn-line);
+  border-radius: 3px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  line-height: 1.2;
+}
+
+.status__warning:hover:not(:disabled),
+.status__warning.is-active {
+  border-color: var(--warn-text);
 }
 
 /* 新しい版の更新。ステータスバーの高さを変えないよう、枠を付けずに文字だけで出す */

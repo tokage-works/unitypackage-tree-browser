@@ -107,6 +107,8 @@ export interface State {
   sort: Sort;
   /** 名前で探す文字列（空なら今のフォルダの中身） */
   filter: string;
+  /** 今のフォルダの下の、動くコード（スクリプト・DLL など）だけを一覧に出す */
+  codeOnly: boolean;
   settings: Settings;
   /** 展開先の入力欄の中身（確定すると settings.dest に入る） */
   destDraft: string;
@@ -230,6 +232,8 @@ export type Event =
   | { type: "listKey"; key: ListKey; shift: boolean; page: number }
   | { type: "sortClicked"; key: SortKey }
   | { type: "filterChanged"; text: string }
+  /** ステータスバーの、スクリプト・DLL などの注意を押した */
+  | { type: "codeWarningClicked" }
   | { type: "destChanged"; text: string }
   | { type: "destCommitted" }
   | { type: "pickDestClicked" }
@@ -288,6 +292,7 @@ export const initialState: State = {
   focus: null,
   sort: { key: "name", desc: false },
   filter: "",
+  codeOnly: false,
   settings: {
     dest: "",
     includeMeta: false,
@@ -414,8 +419,14 @@ function navigate(state: State, id: number): State {
     anchor: null,
     focus: null,
     filter: "",
+    codeOnly: false,
     preview: null,
   };
+}
+
+/** 名前で探した結果・動くコードだけの一覧をやめて、今のフォルダの中身に戻す */
+function clearSearch(state: State): State {
+  return { ...state, filter: "", codeOnly: false, selection: [], anchor: null, focus: null, preview: null };
 }
 
 /** 選択を変える。ファイルを1つだけ選んだら、少し待ってからプレビューを読む */
@@ -853,7 +864,7 @@ export function transition(state: State, event: Event): Result {
       if (state.modal.type === "about" || state.modal.type === "settings") return same({ ...state, modal: { type: "none" } });
       if (state.modal.type === "conflict") return transition(state, { type: "conflictChosen", choice: "cancel" });
       if (isBusy(state)) return transition(state, { type: "cancelClicked" });
-      if (state.filter) return same({ ...state, filter: "" });
+      if (state.filter || state.codeOnly) return same(clearSearch(state));
       // 閉じるもの・止めるものが何も無ければ、設定でオンのときだけ終了する（ファイルの選択ダイアログの間は来ない）
       return state.settings.escQuits ? transition(state, { type: "quitClicked" }) : same(state);
     case "quitClicked":
@@ -967,7 +978,7 @@ export function transition(state: State, event: Event): Result {
 
     case "upClicked": {
       const parent = state.pkg?.nodes[state.folder]?.parent ?? -1;
-      if (state.filter) return same({ ...state, filter: "" });
+      if (state.filter || state.codeOnly) return same(clearSearch(state));
       return same(parent >= 0 ? navigate(state, parent) : state);
     }
     case "treeNodeClicked":
@@ -1069,6 +1080,11 @@ export function transition(state: State, event: Event): Result {
     }
     case "filterChanged":
       return same({ ...state, filter: event.text, selection: [], anchor: null, focus: null, preview: null });
+    case "codeWarningClicked": {
+      // 注意の数と合うよう、パッケージ全体（zip なら開いた unitypackage の中も）から探す
+      if (state.phase !== "ready" || !state.pkg) return same(state);
+      return same({ ...navigate(state, ROOT), codeOnly: true });
+    }
 
     case "destChanged":
       return same({ ...state, destDraft: event.text });

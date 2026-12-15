@@ -11,7 +11,17 @@ import {
   type PreviewMode,
   type State,
 } from "./machine";
-import { ancestry, displayPath, folderChildren, isUnloaded, kindKey, type Pkg, ROOT, visibleTree } from "./pkg";
+import {
+  ancestry,
+  codeCounts,
+  displayPath,
+  folderChildren,
+  isUnloaded,
+  kindKey,
+  type Pkg,
+  ROOT,
+  visibleTree,
+} from "./pkg";
 import type { BuildInfo, ModelFormat, ModelStats, OutlineRow, ScenePreview, ShellMenuTarget } from "./types";
 
 export function formatSize(bytes: number): string {
@@ -40,11 +50,21 @@ export function formatDate(seconds: number): string {
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** ビルドの記号の起点（2026-01-01 00:00 UTC） */
+const BUILD_EPOCH = Date.UTC(2026, 0, 1);
+
+/**
+ * ビルドした時刻を、起点からの分を 36 進の大文字 5 桁にした記号。
+ * 時刻をそのまま見せないため。桁をそろえてあるので、文字の順に並べると古い順になる（0〜9 は A〜Z より前）
+ */
+export function buildCode(builtAt: number): string {
+  const minutes = Math.max(0, Math.floor((builtAt - BUILD_EPOCH) / 60000));
+  return minutes.toString(36).toUpperCase().padStart(5, "0");
+}
+
 export function versionLabel(version: string, build: BuildInfo | null): string {
   if (!build) return `v${version} · 開発中`;
-  const d = new Date(build.builtAt);
-  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return `v${build.version} · ${date} · ${build.commit}${build.dirty ? "（未コミットの変更あり）" : ""}`;
+  return `v${build.version} · ビルド ${buildCode(build.builtAt)} · ${build.commit}${build.dirty ? "（未コミットの変更あり）" : ""}`;
 }
 
 export interface TreeRow {
@@ -137,6 +157,8 @@ export interface ViewModel {
     version: string;
     /** 新しい版の更新ボタン。無ければ出さない */
     update: { label: string; enabled: boolean } | null;
+    /** スクリプト・DLL などが入っているときの注意。押すとそれだけを一覧に出す。無ければ出さない */
+    codeWarning: { label: string; title: string; enabled: boolean; active: boolean } | null;
   };
 }
 
@@ -288,6 +310,31 @@ function outlineRow(r: OutlineRow): OutlineRowView {
   };
 }
 
+/** スクリプト・DLL などが入っていれば、その注意 */
+function codeWarning(state: State, pkg: Pkg): NonNullable<ViewModel["status"]["codeWarning"]> | null {
+  const c = codeCounts(pkg);
+  const parts = [
+    c.script ? `スクリプト ${c.script.toLocaleString()}` : "",
+    c.dll ? `DLL ${c.dll.toLocaleString()}` : "",
+    c.program ? `実行ファイル ${c.program.toLocaleString()}` : "",
+  ].filter((p) => p !== "");
+  if (parts.length === 0) return null;
+  const title = [
+    c.script || c.dll ? "スクリプトと DLL は、Unity にインポートすると動きます。" : "",
+    c.program ? "実行ファイル（exe・bat など）は、開くと Windows の上で動きます。" : "",
+    "作者を信頼できるものだけを使ってください。押すと、それらのファイルだけを一覧に出します。",
+    c.unloaded ? "まだ開いていない unitypackage の中は数えていません。" : "",
+  ]
+    .filter((t) => t !== "")
+    .join("\n");
+  return {
+    label: `⚠ ${parts.join("・")} が入っています`,
+    title,
+    enabled: state.phase === "ready",
+    active: state.codeOnly,
+  };
+}
+
 function treeRows(state: State, pkg: Pkg): TreeRow[] {
   const open = new Set(state.expanded);
   const folderIcon = state.kinds[""]?.icon ?? null;
@@ -413,7 +460,7 @@ export function viewModel(state: State): ViewModel {
   if (pkg) {
     const ids = listIds(state);
     const selected = new Set(state.selection);
-    const showLocation = state.filter.trim() !== "";
+    const showLocation = state.filter.trim() !== "" || state.codeOnly;
     const rows = ids.map((id): ListRow => {
       const n = pkg.nodes[id];
       const key = kindKey(n);
@@ -460,7 +507,11 @@ export function viewModel(state: State): ViewModel {
     const sel = state.selection.length;
     counts = `${formatTotal(bytes)}　フォルダー: ${dirs}　ファイル: ${files}${sel ? `　選択: ${sel}` : ""}`;
     const p = displayPath(pkg, state.folder);
-    path = p ? `${p}/` : `${pkg.name}`;
+    path = state.codeOnly
+      ? "スクリプト・DLL などだけを表示しています（Esc で戻る）"
+      : p
+        ? `${p}/`
+        : `${pkg.name}`;
   }
 
   const preview = pkg ? { width: state.previewWidth, body: previewBody(state, pkg) } : null;
@@ -488,7 +539,7 @@ export function viewModel(state: State): ViewModel {
       canOpen: idle,
       canExtractSelected,
       canExtractAll,
-      canUp: ready && !!pkg && (state.folder !== ROOT || state.filter !== ""),
+      canUp: ready && !!pkg && (state.folder !== ROOT || state.filter !== "" || state.codeOnly),
       includeMeta: state.settings.includeMeta,
       metaEnabled: !busy,
       filter: state.filter,
@@ -518,6 +569,7 @@ export function viewModel(state: State): ViewModel {
             enabled: !state.updating && !busy && state.modal.type === "none",
           }
         : null,
+      codeWarning: pkg ? codeWarning(state, pkg) : null,
     },
   };
 }

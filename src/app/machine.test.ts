@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type Event, initialState, PREVIEW_DELAY, type State, transition } from "./machine";
 import type { ExtractRequest, NodeDto, PackageDto, Settings } from "./types";
-import { formatSize, versionLabel, viewModel } from "./viewmodel";
+import { buildCode, formatSize, versionLabel, viewModel } from "./viewmodel";
 
 function node(parent: number, name: string, dir: boolean, extra: Partial<NodeDto> = {}): NodeDto {
   return {
@@ -487,9 +487,26 @@ describe("表示", () => {
 
   it("開発中のビルドはそう書く", () => {
     expect(versionLabel("0.1.0", null)).toBe("v0.1.0 · 開発中");
-    expect(versionLabel("0.1.0", { version: "0.1.0", builtAt: 0, commit: "abc1234", dirty: true })).toMatch(
-      /^v0\.1\.0 · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · abc1234（未コミットの変更あり）$/,
-    );
+    expect(
+      versionLabel("0.1.0", { version: "0.1.0", builtAt: Date.UTC(2026, 0, 1, 0, 36), commit: "abc1234", dirty: true }),
+    ).toBe("v0.1.0 · ビルド 00010 · abc1234（未コミットの変更あり）");
+  });
+
+  it("ビルドの記号は時刻を出さず、文字の順に並べると古い順になる", () => {
+    const times = [
+      Date.UTC(2025, 5, 1),
+      Date.UTC(2026, 0, 1, 0, 9),
+      Date.UTC(2026, 0, 1, 0, 10),
+      Date.UTC(2026, 11, 15, 3, 21),
+      Date.UTC(2026, 11, 15, 3, 22),
+      Date.UTC(2040, 0, 1),
+      Date.UTC(2100, 0, 1),
+    ];
+    const codes = times.map(buildCode);
+    for (const c of codes) expect(c).toMatch(/^[0-9A-Z]{5}$/);
+    expect(codes[0]).toBe("00000");
+    expect([...codes].sort()).toEqual(codes);
+    expect(new Set(codes).size).toBe(codes.length);
   });
 });
 
@@ -824,5 +841,93 @@ describe("覚えておくもの", () => {
     expect(viewModel(r.state).settings?.checkUpdates).toBe(false);
     // 設定のダイアログの外では変えない
     expect(transition(opened(), { type: "settingToggled", key: "checkUpdates" }).effects).toEqual([]);
+  });
+});
+describe("スクリプト・DLL などの注意", () => {
+  /** code.unitypackage / Assets / {Editor/{Tool.cs, lib.dll}, Tex/a.png, setup.bat, Scripts.cs/（フォルダー）} */
+  const CODE: PackageDto = {
+    ...PKG,
+    nodes: [
+      node(-1, "code.unitypackage", true),
+      node(0, "Assets", true),
+      node(1, "Editor", true),
+      node(2, "Tool.cs", false),
+      node(2, "lib.DLL", false),
+      node(1, "Tex", true),
+      node(5, "a.png", false),
+      node(1, "setup.bat", false),
+      node(1, "Scripts.cs", true),
+    ],
+  };
+  const openCode = () =>
+    run(initialState, context(), { type: "pathsDropped", paths: [CODE.path] }, { type: "packageOpened", pkg: CODE })
+      .state;
+
+  it("入っていなければ出さない", () => {
+    expect(viewModel(opened()).status.codeWarning).toBeNull();
+  });
+
+  it("種類ごとに数える（大文字の拡張子も数え、フォルダーは数えない）", () => {
+    const w = viewModel(openCode()).status.codeWarning;
+    expect(w?.label).toBe("⚠ スクリプト 1・DLL 1・実行ファイル 1 が入っています");
+    expect(w?.enabled).toBe(true);
+    expect(w?.active).toBe(false);
+  });
+
+  it("押すと、全体からそれだけを場所つきで出し、Esc でふつうの一覧に戻る", () => {
+    const s = openCode();
+    const r = transition(s, { type: "codeWarningClicked" });
+    const vm = viewModel(r.state);
+    expect(vm.list?.rows.map((x) => x.name)).toEqual(["lib.DLL", "setup.bat", "Tool.cs"]);
+    expect(vm.list?.showLocation).toBe(true);
+    expect(vm.list?.rows.find((x) => x.name === "Tool.cs")?.location).toBe("Assets/Editor");
+    expect(vm.status.codeWarning?.active).toBe(true);
+    expect(vm.toolbar.canUp).toBe(true);
+    const back = transition(r.state, { type: "escapePressed" }).state;
+    expect(back.codeOnly).toBe(false);
+    expect(viewModel(back).status.codeWarning?.active).toBe(false);
+  });
+
+  it("フォルダーを移ると、ふつうの一覧に戻る", () => {
+    const r = run(openCode(), { type: "codeWarningClicked" }, { type: "treeNodeClicked", id: 5 });
+    expect(r.state.codeOnly).toBe(false);
+    expect(viewModel(r.state).list?.rows.map((x) => x.name)).toEqual(["a.png"]);
+  });
+
+  it("名前で探すと、その中から絞る", () => {
+    const r = run(openCode(), { type: "codeWarningClicked" }, { type: "filterChanged", text: "tool" });
+    expect(viewModel(r.state).list?.rows.map((x) => x.name)).toEqual(["Tool.cs"]);
+  });
+
+  it("処理中は押せない", () => {
+    const s = transition(openCode(), { type: "extractAllClicked" }).state;
+    expect(s.phase).toBe("extracting");
+    expect(viewModel(s).status.codeWarning?.enabled).toBe(false);
+    expect(transition(s, { type: "codeWarningClicked" }).state.codeOnly).toBe(false);
+  });
+
+  it("zip の中の unitypackage は、開くと数に入る", () => {
+    const zip: PackageDto = {
+      ...PKG,
+      id: 9,
+      path: "C:\\p\\set.zip",
+      name: "set.zip",
+      zip: true,
+      nodes: [
+        node(-1, "set.zip", true),
+        node(0, "A.unitypackage", true, { package: true }),
+        node(0, "B.unitypackage", true, { package: true }),
+      ],
+    };
+    let s = run(initialState, context(), { type: "pathsDropped", paths: [zip.path] }, { type: "packageOpened", pkg: zip })
+      .state;
+    expect(viewModel(s).status.codeWarning).toBeNull();
+    s = run(s, { type: "treeNodeClicked", id: 1 }, {
+      type: "innerLoaded",
+      inner: { node: 1, start: 3, nodes: [node(1, "Assets", true), node(3, "x.cs", false)], issues: PKG.issues },
+    }).state;
+    const w = viewModel(s).status.codeWarning;
+    expect(w?.label).toBe("⚠ スクリプト 1 が入っています");
+    expect(w?.title).toContain("まだ開いていない unitypackage");
   });
 });

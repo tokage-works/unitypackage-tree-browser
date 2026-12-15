@@ -13,7 +13,7 @@ all = { level = "warn", priority = -1 }
 
 [package]
 name = "unitypackage-tree-browser"
-version = "0.1.0"
+version = "0.2.0"
 description = "unitypackage の中身をエクスプローラー風に表示して取り出す"
 # 更新の取得元（GitHub の Releases）。src/update.rs と scripts/release-info.mjs がここから読む
 repository = "https://github.com/tokage-works/unitypackage-tree-browser"

@@ -568,7 +568,10 @@ fn cs_を読んで注意する書き方を探す() {
     assert_eq!(evil.hits.len(), 1);
     assert_eq!(evil.hits[0].line, 4);
     assert_eq!(evil.hits[0].rule, Rule::Process);
-    assert_eq!(evil.hits[0].text, "void Run() { Process.Start(\"cmd.exe\"); }");
+    assert_eq!(
+        evil.hits[0].text,
+        "void Run() { Process.Start(\"cmd.exe\"); }"
+    );
     let clean = codescan::scan_bytes(parts["dddd"].asset.as_deref().unwrap()).unwrap();
     assert!(clean.hits.is_empty());
 }

@@ -319,7 +319,10 @@ mod tests {
         let src = "var q = '\\''; File.Delete(p);";
         assert_eq!(rules(src), vec![(1, "delete")]);
         // 補間・生文字列
-        assert_eq!(rules("var s = $@\"{a}\"\"//\"; File.Delete(p);"), vec![(1, "delete")]);
+        assert_eq!(
+            rules("var s = $@\"{a}\"\"//\"; File.Delete(p);"),
+            vec![(1, "delete")]
+        );
         assert_eq!(
             rules("var s = \"\"\"\n // x \"\"\"; Registry.Y;"),
             vec![(2, "registry")]
@@ -337,7 +340,8 @@ mod tests {
 
     #[test]
     fn 同じ行の同じ規則は1件で_並びは行と表の順() {
-        let src = "File.Delete(a); Directory.Delete(b);\nConvert.FromBase64String(x); Process.Start(y);";
+        let src =
+            "File.Delete(a); Directory.Delete(b);\nConvert.FromBase64String(x); Process.Start(y);";
         assert_eq!(
             rules(src),
             vec![(1, "delete"), (2, "process"), (2, "base64")]

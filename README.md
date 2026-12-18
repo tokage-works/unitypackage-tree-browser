@@ -15,13 +15,12 @@ Unity を起動しないまま、中のファイルを見て、要るものだ�
 
 ## 入れ方
 
-Windows 11 で動きます。[Releases](https://github.com/tokage-works/unitypackage-tree-browser/releases/latest) から、どれか1つを取ります。
+Windows 11 で動きます。[Releases](https://github.com/tokage-works/unitypackage-tree-browser/releases/latest) から、どちらか1つを取ります。
 
 | ファイル | 使い方 |
 |---|---|
 | `UnityPackageTreeBrowser-win-Setup.exe`（おすすめ） | 実行すると入って起動します。新しい版が出ると自動で更新します |
-| `unitypackage-tree-browser.exe` | 好きな場所に置いて起動します。自動では更新しません |
-| `UnityPackageTreeBrowser-win-Portable.zip` | 展開して、中の `UnityPackage Tree Browser.exe` を起動します |
+| `UnityPackageTreeBrowser-win-Portable.zip` | インストールせずに使うときに取ります。展開したフォルダーを好きな場所に置き、中の `UnityPackage Tree Browser.exe` を起動します |
 
 ## 使い方
 
@@ -125,7 +124,7 @@ Node.js（npm）、Rust（版は `rust-toolchain.toml`）、Microsoft C++ Build 
 npm install
 npm run app             # 開発版をビルドして起動する
 npm run build           # 配布用の exe を作る（out\unitypackage-tree-browser.exe）
-npm run release:local   # Setup・Portable.zip・exe 単体を out\release\ に作る
+npm run release:local   # Setup・Portable.zip を out\release\ に作る
 npm test                # 画面の状態機械のテスト
 npm run test:rust       # unitypackage・zip の読み込みと展開のテスト
 npm run clippy

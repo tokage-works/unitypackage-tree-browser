@@ -1,6 +1,6 @@
 // 配布物を out/release/ に作る。アップロードはしない（GitHub の Releases へは .github/workflows/release.yml が上げる）。
 //   - Velopack：Setup、ポータブル版の zip、更新用の nupkg、releases.win.json
-//   - exe 単体：unitypackage-tree-browser.exe（置くだけで使う人向け。自動更新はしない）
+//   （exe 単体は出さない。Setup.exe と並んで紛らわしく、インストールしない使い方はポータブル版で足りるため）
 //
 // 1. npm run build で配布用の exe を作る（--no-build なら、out/ にある exe をそのまま使う）
 // 2. exe、LICENSE、THIRD-PARTY-NOTICES.md を out/release-pack/ に集めて vpk pack
@@ -77,9 +77,6 @@ run("dotnet", [
   "--releaseNotes", notesPath,
   "--outputDir", outputDir,
 ]);
-
-// exe 単体も同じ場所に置く（release.yml が Release に足す）
-copyFileSync(exe, join(outputDir, MAIN_EXE));
 
 console.log(`out/release に ${version} を作りました。`);
 for (const name of readdirSync(outputDir).sort()) {

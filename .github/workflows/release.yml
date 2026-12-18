@@ -3,7 +3,7 @@
 # （CI が動いている間は終わるまで待つ。main に無いコミットのタグは止める）。
 # Rust のキャッシュは使わない。配布用の設定（release）のビルドは CI のキャッシュと重ならず、タグどうしではキャッシュを読めないため。
 #   - Velopack：Setup、ポータブル版の zip、更新用のパッケージ
-#   - exe 単体
+#   （exe 単体は出さない。Setup.exe と並んで紛らわしく、インストールしない使い方はポータブル版で足りるため）
 # 版は package.json の version（src-tauri/Cargo.toml と同じであること）、リリースの説明は CHANGELOG.md の「## <版>」の節
 # （どちらも scripts/release-info.mjs が読む。タグと版が合わない、節が無い・空なら止める）。
 # アクションはコミットの SHA で固定する（行末のコメントがそのタグ）。
@@ -110,8 +110,6 @@ jobs:
         run: |
           dotnet vpk upload github --repoUrl $env:REPO_URL --token $env:GH_TOKEN --publish --releaseName "v$env:VERSION" --tag "v$env:VERSION" --outputDir out/release
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          # exe 単体を足し、説明を CHANGELOG の節にする（vpk が説明を空のまま残すことがあるため）
-          gh release upload "v$env:VERSION" out/release/unitypackage-tree-browser.exe --repo "${{ github.repository }}"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # 説明を CHANGELOG の節にする（vpk が説明を空のまま残すことがあるため）
           gh release edit "v$env:VERSION" --notes-file out/release-notes.md --repo "${{ github.repository }}"
           if ($LASTEXITCODE -ne 0) { exit 1 }

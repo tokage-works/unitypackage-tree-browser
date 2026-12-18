@@ -13,7 +13,7 @@ Explzhのように、そのままエクスプローラー風で表示、DnDで�
 
 ## 決めたこと
 
-- Tauri v2（1exe で配れることを重視。対象は Windows 11 だけ）。配布は Velopack と、exe 単体の両方
+- Tauri v2（対象は Windows 11 だけ）。配布は Velopack の Setup とポータブル版の zip の2つ。exe 単体は Releases に出さない（Setup.exe と並んで紛らわしく、インストールしない使い方はポータブル版で足りるため。2026-12 に決めた）
 - 公開先は GitHub の `tokage-works/unitypackage-tree-browser`。公開への切り替えはユーザーが行う
 - identifier は `io.github.tokage-works.unitypackage-tree-browser`（変えない）。Velopack の packId はこれと別の名前にする
 - .meta は既定では出さない（ツールバーの「.meta も出す」で切り替え、設定に残す）

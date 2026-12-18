@@ -148,6 +148,28 @@ export interface FileKind {
   typeName: string;
 }
 
+/** .cs の「注意する書き方」の1か所。rule は Rust の規則の key（知らない key は「その他」として扱う） */
+export interface CodeHitDto {
+  /** 1 始まり */
+  line: number;
+  rule: string;
+  text: string;
+}
+
+export interface CodeFileDto {
+  /** ノードの番号 */
+  id: number;
+  hits: CodeHitDto[];
+  /** 上限を超えて、これ以上ある */
+  more: boolean;
+  /** 調べなかった理由。調べたなら null */
+  skipped: string | null;
+}
+
+export interface CodeScanDto {
+  files: CodeFileDto[];
+}
+
 /** 選んだファイルのプレビュー（commands.rs の PreviewDto） */
 export type PreviewContent =
   | {

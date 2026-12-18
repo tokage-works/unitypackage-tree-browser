@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Event, initialState, PREVIEW_DELAY, type State, transition } from "./machine";
-import type { ExtractRequest, NodeDto, PackageDto, Settings } from "./types";
+import type { CodeScanDto, ExtractRequest, NodeDto, PackageDto, Settings } from "./types";
 import { buildCode, formatSize, versionLabel, viewModel } from "./viewmodel";
 
 function node(parent: number, name: string, dir: boolean, extra: Partial<NodeDto> = {}): NodeDto {
@@ -135,7 +135,7 @@ describe("選ぶ", () => {
     const content = { kind: "text" as const, text: "hello", truncated: false };
     const s = transition(t.state, { type: "previewLoaded", id: 4, content }).state;
     expect(s.preview).toEqual({ id: 4, status: "done", content });
-    expect(viewModel(s).preview?.body).toEqual({ kind: "text", name: "body.fbx", text: "hello", note: null });
+    expect(viewModel(s).preview?.body).toEqual({ kind: "text", name: "body.fbx", text: "hello", note: null, findings: null, marks: [], findingsNote: null });
   });
 
   it("待っている間に選び直したら、前のものは読まない", () => {
@@ -869,7 +869,7 @@ describe("スクリプト・DLL などの注意", () => {
 
   it("種類ごとに数える（大文字の拡張子も数え、フォルダーは数えない）", () => {
     const w = viewModel(openCode()).status.codeWarning;
-    expect(w?.label).toBe("⚠ スクリプト 1・DLL 1・実行ファイル 1 が入っています");
+    expect(w?.label).toBe("⚠ スクリプト 1・DLL 1・実行ファイル 1 が入っています · 調べています…");
     expect(w?.enabled).toBe(true);
     expect(w?.active).toBe(false);
   });
@@ -927,7 +927,147 @@ describe("スクリプト・DLL などの注意", () => {
       inner: { node: 1, start: 3, nodes: [node(1, "Assets", true), node(3, "x.cs", false)], issues: PKG.issues },
     }).state;
     const w = viewModel(s).status.codeWarning;
-    expect(w?.label).toBe("⚠ スクリプト 1 が入っています");
+    expect(w?.label).toBe("⚠ スクリプト 1 が入っています · 調べています…");
     expect(w?.title).toContain("まだ開いていない unitypackage");
+  });
+});
+
+describe("スクリプトの注意する書き方を調べる", () => {
+  /** code.unitypackage / Assets / {Editor/{Tool.cs(3), lib.dll(4)}, Plain.CS(5)} */
+  const CS: PackageDto = {
+    ...PKG,
+    id: 11,
+    nodes: [
+      node(-1, "code.unitypackage", true),
+      node(0, "Assets", true),
+      node(1, "Editor", true),
+      node(2, "Tool.cs", false),
+      node(2, "lib.dll", false),
+      node(1, "Plain.CS", false),
+      node(1, "readme.txt", false),
+    ],
+  };
+  const openCs = () =>
+    run(initialState, context(), { type: "pathsDropped", paths: [CS.path] }, { type: "packageOpened", pkg: CS });
+  const scanned = (result: CodeScanDto, packageId = 11): Event => ({ type: "codeScanned", packageId, result });
+  const TOOL = {
+    id: 3,
+    hits: [
+      { line: 2, rule: "process", text: "Process.Start(x);" },
+      { line: 2, rule: "network", text: "Process.Start(x);" },
+      { line: 4, rule: "zzz", text: "other();" },
+    ],
+    more: false,
+    skipped: null,
+  };
+  const PLAIN = { id: 5, hits: [], more: false, skipped: null };
+
+  it(".cs があれば開いたときに調べ、無ければ調べない", () => {
+    const r = openCs();
+    expect(r.effects).toContainEqual({ type: "scanCode", packageId: 11, root: 0 });
+    expect(r.state.scan).toEqual({ packageId: 11, running: 1, failed: false, files: {} });
+    const none = run(initialState, context(), { type: "pathsDropped", paths: [PKG.path] }, { type: "packageOpened", pkg: PKG });
+    expect(none.effects.some((e) => e.type === "scanCode")).toBe(false);
+    expect(none.state.scan).toEqual({ packageId: 7, running: 0, failed: false, files: {} });
+  });
+
+  it("結果を files に入れ、running を減らす。違う packageId は捨てる", () => {
+    const s = openCs().state;
+    const stale = transition(s, scanned({ files: [TOOL] }, 99));
+    expect(stale.state).toBe(s);
+    const r = transition(s, scanned({ files: [TOOL, PLAIN] }));
+    expect(r.state.scan?.running).toBe(0);
+    expect(Object.keys(r.state.scan?.files ?? {})).toEqual(["3", "5"]);
+    expect(transition(s, { type: "codeScanFailed", packageId: 99, message: "x" }).state).toBe(s);
+    const f = transition(s, { type: "codeScanFailed", packageId: 11, message: "x" }).state;
+    expect(f.scan).toMatchObject({ running: 0, failed: true });
+    expect(f.notices).toEqual([]);
+  });
+
+  it("zip の中の unitypackage を開いて .cs があれば、そのノードを root に調べる。既にある結果は残す", () => {
+    const zip: PackageDto = {
+      ...PKG,
+      id: 9,
+      zip: true,
+      nodes: [node(-1, "set.zip", true), node(0, "A.unitypackage", true, { package: true }), node(0, "c.cs", false)],
+    };
+    let s = run(initialState, context(), { type: "pathsDropped", paths: ["C:\set.zip"] }, { type: "packageOpened", pkg: zip }).state;
+    s = transition(s, { type: "codeScanned", packageId: 9, result: { files: [{ ...PLAIN, id: 2 }] } }).state;
+    const r = run(s, { type: "treeNodeClicked", id: 1 }, {
+      type: "innerLoaded",
+      inner: { node: 1, start: 3, nodes: [node(1, "Assets", true), node(3, "x.cs", false)], issues: PKG.issues },
+    });
+    expect(r.effects).toContainEqual({ type: "scanCode", packageId: 9, root: 1 });
+    expect(r.state.scan?.running).toBe(1);
+    expect(r.state.scan?.files[2]).toBeDefined();
+  });
+
+  it("ステータスバーは、調べている間・N 箇所・0 件・失敗を出す", () => {
+    const label = (s: State) => viewModel(s).status.codeWarning?.label ?? "";
+    const s = openCs().state;
+    expect(label(s)).toContain(" · 調べています…");
+    expect(viewModel(s).status.codeWarning?.title).toContain("見つからなくても安全とは限りません");
+    const found = transition(s, scanned({ files: [TOOL, PLAIN] })).state;
+    expect(label(found)).toContain(" · 注意する書き方 3 箇所");
+    expect(label(found)).not.toContain("以上");
+    const more = transition(s, scanned({ files: [{ ...TOOL, more: true }] })).state;
+    expect(label(more)).toContain("3 箇所以上");
+    const zero = transition(s, scanned({ files: [{ ...TOOL, hits: [] }, PLAIN] })).state;
+    expect(label(zero)).toContain(" · 決まった書き方は見つかりませんでした");
+    const failed = transition(s, { type: "codeScanFailed", packageId: 11, message: "x" }).state;
+    expect(label(failed)).toContain(" · 調べられませんでした");
+    for (const st of [s, found, zero, failed]) expect(label(st)).not.toContain("安全です");
+  });
+
+  it("codeOnly のときだけ、一覧に注意の列を出す", () => {
+    let s = transition(openCs().state, scanned({ files: [TOOL, PLAIN] })).state;
+    expect(viewModel(s).list?.showCaution).toBe(false);
+    s = transition(s, { type: "codeWarningClicked" }).state;
+    const vm = viewModel(s);
+    expect(vm.list?.showCaution).toBe(true);
+    const c = (name: string) => vm.list?.rows.find((r) => r.name === name)?.caution;
+    expect(c("Tool.cs")).toBe("3 · 起動・通信・その他");
+    expect(c("Plain.CS")).toBe("");
+    expect(c("lib.dll")).toBe("中は調べていません");
+    const pending = viewModel(transition(openCs().state, { type: "codeWarningClicked" }).state);
+    expect(pending.list?.rows.find((r) => r.name === "Tool.cs")?.caution).toBe("調べています…");
+    const skipped = transition(openCs().state, scanned({ files: [{ ...PLAIN, id: 3, skipped: "大きすぎるため調べていません" }] })).state;
+    const sk = viewModel(transition(skipped, { type: "codeWarningClicked" }).state);
+    expect(sk.list?.rows.find((r) => r.name === "Tool.cs")?.caution).toBe("調べていません");
+  });
+
+  it(".cs のプレビューに findings・marks・findingsNote を出す", () => {
+    const showTool = (events: Event[]) => {
+      let s = run(openCs().state, ...events, { type: "treeNodeClicked", id: 2 }).state;
+      s = run(s, { type: "rowClicked", id: 3, ctrl: false, shift: false }, { type: "previewTimerFired", id: 3 }).state;
+      return s;
+    };
+    const text = { kind: "text" as const, text: "a\nb\nc\nd", truncated: false };
+    // 調べている間
+    let s = showTool([]);
+    s = transition(s, { type: "previewLoaded", id: 3, content: text }).state;
+    let body = viewModel(s).preview?.body;
+    expect(body).toMatchObject({ kind: "text", findings: null, findingsNote: "注意する書き方を調べています…" });
+    // 結果が来たあと
+    s = transition(s, scanned({ files: [TOOL] })).state;
+    body = viewModel(s).preview?.body;
+    if (body?.kind !== "text") throw new Error("text ではありません");
+    expect(body.marks).toEqual([2, 4]);
+    expect(body.findings?.map((f) => [f.line, f.label])).toEqual([
+      [2, "外部プログラムの起動"],
+      [2, "通信"],
+      [4, "その他"],
+    ]);
+    expect(body.findingsNote).toContain("注意する書き方 3 箇所");
+    // 当たりなし
+    const zero = transition(s, scanned({ files: [{ ...TOOL, hits: [] }] })).state;
+    const zb = viewModel(zero).preview?.body;
+    expect(zb).toMatchObject({ findings: [], marks: [], findingsNote: "決まった書き方は見つかりませんでした（安全という意味ではありません）" });
+  });
+
+  it(".cs でなければ findings は無い", () => {
+    let s = run(openCs().state, { type: "treeNodeClicked", id: 1 }, { type: "rowClicked", id: 6, ctrl: false, shift: false }, { type: "previewTimerFired", id: 6 }).state;
+    s = transition(s, { type: "previewLoaded", id: 6, content: { kind: "text", text: "x", truncated: false } }).state;
+    expect(viewModel(s).preview?.body).toMatchObject({ kind: "text", findings: null, marks: [], findingsNote: null });
   });
 });

@@ -173,6 +173,47 @@ pub fn read(path: &Path, index: usize, limit: u64, cancel: &AtomicBool) -> Resul
     Ok((bytes, size > limit))
 }
 
+/// 項目 `indices` を、zip を1回だけ開いて読む。大きさが `limit` を超える項目と、
+/// パスワード付き・壊れた項目は、結果に入れない（中止だけがエラー）。結果は `indices` の順
+pub fn read_many(
+    path: &Path,
+    indices: &[usize],
+    limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<(usize, Vec<u8>)>> {
+    let mut zip = open(path)?;
+    let mut out = Vec::with_capacity(indices.len());
+    let mut buf = vec![0u8; 256 * 1024];
+    'items: for &index in indices {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let Ok(entry) = entry(&mut zip, index) else {
+            continue;
+        };
+        if entry.size() > limit {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        let mut r = entry.take(limit + 1);
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(_) => continue 'items,
+            }
+        }
+        if bytes.len() as u64 > limit {
+            continue;
+        }
+        out.push((index, bytes));
+    }
+    Ok(out)
+}
+
 /// 開いた zip の項目 `index` を `out` へ書く。`on_read(読んだバイト数)` は読むたびに呼ぶ
 pub(crate) fn copy_entry(
     zip: &mut Zip,

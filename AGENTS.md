@@ -32,6 +32,7 @@ Explzhのように、そのままエクスプローラー風で表示、DnDで�
   - ウィンドウの位置と大きさは `window.json` に自分で書く（`window_state.rs`。`GetWindowPlacement`・`SetWindowPlacement`）。tauri-plugin-window-state は置き場が固定で、確認用の起動（`UPTB_PROFILE`）がユーザーの値を書き換えるため使わない
   - 右クリックメニューのコピーは Rust の `copy_text`（`win::set_clipboard_text`）
   - スクリプト・DLL・実行ファイルが入っていれば、ステータスバーに数を出す（拡張子だけで数える。`pkg.ts` の `codeKind`）。中身の良し悪しは判定しない。何も出ないときに「安全」と誤解させないため、安全とは書かない
+  - .cs は、開いたときに決まった書き方（外部プログラムの起動・通信・削除・`InitializeOnLoad` など）を行ごとに探し、箇所を出す（`core/src/codescan.rs`、コマンド `scan_code`）。コメントは除き、文字列の中は見る。Job とは別に動き、別のパッケージを開いたら中止する（`scan_jobs`）。AI には送らない。見つからないときも「安全とは限らない」と添える。DLL の中は調べない
   - 版の表記は、ビルドした時刻をそのまま出さない（作者の作業の時刻が見えるため）。2026-01-01 UTC からの分を 36 進の大文字5桁にした記号を出す（`viewmodel.ts` の `buildCode`。文字の順に並べると古い順）
 - `pathname` の `..`・絶対パスは展開しない。Windows で使えない文字・名前は置き換える（`core/src/sanitize.rs`）
 - エクスプローラーへのドラッグは、選んだものを `%TEMP%\unitypackage-tree-browser\<プロセス番号>\drag\` に書き出してから、`SHCreateDataObject` ＋ `SHDoDragDrop` で始める。書き出している間にボタンが離されたら始めない。一時フォルダは次の起動時に消す

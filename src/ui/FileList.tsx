@@ -7,7 +7,7 @@ import { DRAG_THRESHOLD } from "./drag";
 const ROW = 22;
 
 interface Column {
-  key: SortKey | "location" | "meta";
+  key: SortKey | "location" | "meta" | "caution";
   label: string;
   width: number;
   align?: "right";
@@ -64,13 +64,16 @@ export function FileList({ props, onEvent }: { props: NonNullable<ViewModel["lis
   const first = Math.max(0, Math.floor(scroll.top / ROW) - 5);
   const last = Math.min(props.rows.length, Math.ceil((scroll.top + scroll.height) / ROW) + 5);
   const visible = props.rows.slice(first, last);
-  const columns = props.showLocation
-    ? [{ key: "location" as const, label: "場所", width: 220, cell: (r: ListRow) => r.location }, ...COLUMNS]
-    : COLUMNS;
+  // 「注意」は名前のすぐ右に出す（右の端だと、横に動かさないと見えない）
+  const columns: Column[] = [
+    ...(props.showCaution ? [{ key: "caution" as const, label: "注意", width: 220, cell: (r: ListRow) => r.caution }] : []),
+    ...(props.showLocation ? [{ key: "location" as const, label: "場所", width: 220, cell: (r: ListRow) => r.location }] : []),
+    ...COLUMNS,
+  ];
   const gridTemplate = `minmax(220px, 1fr) ${columns.map((c) => `${c.width}px`).join(" ")}`;
 
   const header = (key: Column["key"] | "name", label: string, align?: "right") => {
-    const sortable = key !== "location" && key !== "meta";
+    const sortable = key !== "location" && key !== "meta" && key !== "caution";
     const active = props.sort.key === key;
     return (
       <div
@@ -178,7 +181,7 @@ export function FileList({ props, onEvent }: { props: NonNullable<ViewModel["lis
                 <span className="list__text">{r.name}</span>
               </div>
               {columns.map((c) => (
-                <div key={c.key} className={`list__cell${c.align === "right" ? " is-right" : ""}`}>
+                <div key={c.key} className={`list__cell${c.align === "right" ? " is-right" : ""}`} title={c.key === "caution" && r.caution ? r.caution : undefined}>
                   {c.cell(r)}
                 </div>
               ))}

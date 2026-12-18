@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type {
+  CodeScanDto,
   Context,
   DragOutcome,
   DragRequest,
@@ -53,6 +54,8 @@ export const api = {
   },
   /** シーン・Prefab の 3D の組み立て（形の置き場所と、使う fbx・obj の中身をまとめたバイト列。src/ui/scene3d.ts が読む） */
   previewScene: (packageId: number, id: number) => call<ArrayBuffer>("preview_scene", { packageId, id }),
+  /** .cs の注意する書き方を調べる（root の下すべて） */
+  scanCode: (packageId: number, root: number) => call<CodeScanDto>("scan_code", { packageId, root }),
   fileKinds: (exts: string[]) => call<FileKind[]>("file_kinds", { exts }),
   pickPackage: () => call<string | null>("pick_package"),
   pickDest: (current: string) => call<string | null>("pick_dest", { current }),

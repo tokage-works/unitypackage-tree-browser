@@ -540,3 +540,35 @@ fn prefab_を_3d_用に組み立てる() {
         Err(Error::Cancelled)
     ));
 }
+
+#[test]
+fn cs_を読んで注意する書き方を探す() {
+    use uptb_core::codescan::{self, Rule};
+    let w = Work::new("codescan");
+    let pkg = w.package(&[
+        d("aaaa", "Assets"),
+        f(
+            "cccc",
+            "Assets/Evil.cs",
+            b"// File.Delete(a);\nusing System.Diagnostics;\nclass E {\n  void Run() { Process.Start(\"cmd.exe\"); }\n}\n",
+        ),
+        f("dddd", "Assets/Clean.cs", b"class C {}\n"),
+        f("eeee", "Assets/readme.txt", b"File.Delete(a);"),
+    ]);
+    let assets = scan(&pkg);
+    let no = AtomicBool::new(false);
+    let wants = std::collections::HashMap::from([
+        ("cccc".to_string(), codescan::SCAN_LIMIT),
+        ("dddd".to_string(), codescan::SCAN_LIMIT),
+    ]);
+    let parts = uptb_core::preview::read_parts(src(&pkg, &assets), &wants, &no).unwrap();
+    assert_eq!(parts.len(), 2);
+    let evil = codescan::scan_bytes(parts["cccc"].asset.as_deref().unwrap()).unwrap();
+    assert!(!evil.more);
+    assert_eq!(evil.hits.len(), 1);
+    assert_eq!(evil.hits[0].line, 4);
+    assert_eq!(evil.hits[0].rule, Rule::Process);
+    assert_eq!(evil.hits[0].text, "void Run() { Process.Start(\"cmd.exe\"); }");
+    let clean = codescan::scan_bytes(parts["dddd"].asset.as_deref().unwrap()).unwrap();
+    assert!(clean.hits.is_empty());
+}

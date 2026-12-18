@@ -86,7 +86,8 @@ fn main() {
     add(
         &mut b,
         format!("{script}/asset"),
-        b"public class Spinner : UnityEngine.MonoBehaviour {}\n",
+        // 注意する書き方の確認用：4行目の通信は拾い、コメントの中の Process.Start は拾わない
+        b"public class Spinner : UnityEngine.MonoBehaviour\n{\n    // Process.Start(\"x\") is a comment, not a call\n    void Start() { UnityEngine.Networking.UnityWebRequest.Get(\"https://example.com/\"); }\n}\n",
     );
     add(
         &mut b,

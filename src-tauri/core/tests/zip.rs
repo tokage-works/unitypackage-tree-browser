@@ -554,3 +554,40 @@ fn 書き写せなければ元のファイルから読む() {
     let (b, _) = reader::scan_copy(&copied, None, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
     assert_eq!(a, b);
 }
+
+#[test]
+fn read_many_は複数の項目を1回で読む() {
+    let w = Work::new("read-many");
+    let big = vec![b'x'; 50];
+    let path = w.write(
+        "many.zip",
+        &zip_bytes(&[
+            item("a.cs", b"File.Delete(a);"),
+            Item {
+                deflate: true,
+                ..item("dir/b.cs", b"Process.Start(b);")
+            },
+            item("big.cs", &big),
+            Item {
+                encrypted: true,
+                ..item("locked.cs", b"secret")
+            },
+        ]),
+    );
+    let no = AtomicBool::new(false);
+    // 大きすぎるもの・パスワード付きは結果に入れない。並びは渡した順
+    let got = archive::read_many(&path, &[1, 0, 2, 3], 20, &no).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            (1, b"Process.Start(b);".to_vec()),
+            (0, b"File.Delete(a);".to_vec())
+        ]
+    );
+    assert!(archive::read_many(&path, &[], 20, &no).unwrap().is_empty());
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        archive::read_many(&path, &[0], 20, &cancelled),
+        Err(Error::Cancelled)
+    ));
+}

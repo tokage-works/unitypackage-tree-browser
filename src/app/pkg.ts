@@ -134,6 +134,11 @@ const CODE_KINDS: Record<string, CodeKind> = {
   ".scr": "program",
 };
 
+/** 注意する書き方を調べる対象の .cs か（拡張子は大文字小文字を問わない） */
+export function isCsFile(node: NodeDto): boolean {
+  return !node.dir && extOf(node.name) === ".cs";
+}
+
 /** 動くコードなら、その種類。フォルダーと、zip の中の unitypackage は null */
 export function codeKind(node: NodeDto): CodeKind | null {
   if (node.dir) return null;

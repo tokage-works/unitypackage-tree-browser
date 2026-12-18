@@ -50,6 +50,7 @@ pub fn run() {
             commands::preview,
             commands::preview_model,
             commands::preview_scene,
+            commands::scan_code,
             commands::file_kinds,
             commands::pick_package,
             commands::pick_dest,
@@ -116,6 +117,7 @@ pub fn run() {
                 next_id: AtomicU64::new(1),
                 kinds: Mutex::new(HashMap::new()),
                 preview_job: Mutex::new(None),
+                scan_jobs: Mutex::new(Vec::new()),
                 previews: Mutex::new(Default::default()),
                 updater: updater.clone(),
             });

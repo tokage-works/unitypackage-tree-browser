@@ -253,6 +253,36 @@ try {
   await sleep(100);
   check((await text(".preview__text")).includes("サンプルの説明です"), "プレビュー：テキストを欄に出す");
   await page.shot(join(outDir, "8-preview.png"));
+  // スクリプトの注意する書き方：ステータスバーの件数、.cs のプレビューの一覧と印
+  s = await until((s) => s.scan && s.scan.running === 0);
+  const status = await text(".status__warning");
+  check(status.includes("注意する書き方 1 箇所"), `スクリプトの注意：ステータスバーに件数（${status}）`);
+  const spinner = s.pkg.children[lastFolder].find((i) => s.pkg.nodes[i].name === "Spinner.cs");
+  const spinnerHits = s.scan.files[spinner]?.hits ?? [];
+  check(
+    spinnerHits.length === 1 && spinnerHits[0].line === 4 && spinnerHits[0].rule === "network",
+    `スクリプトの注意：通信を拾い、コメントは拾わない（${JSON.stringify(spinnerHits)}）`,
+  );
+  await dispatch({ type: "rowClicked", id: spinner, ctrl: false, shift: false });
+  s = await until((s) => s.preview?.id === spinner && s.preview.status === "done");
+  await sleep(100);
+  check((await text(".findings__row")).includes("通信"), "スクリプトの注意：プレビューに種類を出す");
+  check((await text(".preview__findings-note")).includes("安全とは限りません"), "スクリプトの注意：安全とは限らないと添える");
+  check(
+    (await page.run("document.querySelector('.preview__hit')?.dataset.line")) === "4",
+    "スクリプトの注意：本文の行に印を付ける",
+  );
+  await page.run("document.querySelector('.findings__row').click()");
+  await page.shot(join(outDir, "8b-script-findings.png"));
+  // 一覧の「注意」の列（スクリプトなどだけの一覧のとき）
+  await dispatch({ type: "codeWarningClicked" });
+  await sleep(150);
+  const cautions = await page.run("[...document.querySelectorAll('.list__row')].map((r) => r.textContent).join('|')");
+  check(cautions.includes("1 · 通信"), `スクリプトの注意：一覧の「注意」の列（${cautions.slice(0, 120)}）`);
+  await page.shot(join(outDir, "8c-code-only.png"));
+  await dispatch({ type: "escapePressed" });
+  await dispatch({ type: "treeNodeClicked", id: lastFolder });
+  s = await state();
   const png = s.pkg.children[lastFolder].find((i) => s.pkg.nodes[i].name.endsWith(".png"));
   await dispatch({ type: "rowClicked", id: png, ctrl: false, shift: false });
   s = await until((s) => s.preview?.id === png && s.preview.status === "done");

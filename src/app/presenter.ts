@@ -101,6 +101,12 @@ export function runEffect(effect: Effect, dispatch: (e: Event) => void): void {
         (e) => dispatch({ type: "previewSceneFailed", id: effect.id, message: message(e) }),
       );
       return;
+    case "scanCode":
+      api.scanCode(effect.packageId, effect.root).then(
+        (result) => dispatch({ type: "codeScanned", packageId: effect.packageId, result }),
+        (e) => dispatch({ type: "codeScanFailed", packageId: effect.packageId, message: message(e) }),
+      );
+      return;
     case "pickPackage":
       api.pickPackage().then(
         (path) => dispatch({ type: "packagePicked", path }),

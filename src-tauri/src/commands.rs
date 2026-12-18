@@ -63,6 +63,8 @@ pub struct AppState {
     pub kinds: Mutex<HashMap<String, FileKindDto>>,
     /// 読んでいるプレビューの中止の印（次の依頼で中止する）
     pub preview_job: Mutex<Option<Arc<AtomicBool>>>,
+    /// 動いている .cs の調べの中止の印（パッケージの番号、印）
+    pub scan_jobs: Mutex<Vec<(u64, Arc<AtomicBool>)>>,
     /// 読んだプレビュー（パッケージの番号、項目の番号、中身）
     pub previews: Mutex<VecDeque<(u64, usize, PreviewDto)>>,
     pub updater: Arc<Updater>,
@@ -405,6 +407,10 @@ pub fn open_package(
         let mut dto = package_dto(&package, size, notices);
         dto.recent = recent::push(&state.recent_path, &dto.path);
         *lock(&state.package) = Some(Arc::new(package));
+        // 前のパッケージの .cs の調べかけは要らなくなる（次のパッケージに .cs が無ければ、調べの依頼は来ない）
+        for (_, cancel) in lock(&state.scan_jobs).drain(..) {
+            cancel.store(true, Ordering::Relaxed);
+        }
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.set_title(&format!("{name} - {}", crate::TITLE));
         }
@@ -1233,6 +1239,205 @@ fn fresh_preview_job(state: &AppState) -> Arc<AtomicBool> {
         old.store(true, Ordering::Relaxed);
     }
     cancel
+}
+
+/// 調べた .cs の1つ（画面の `CodeFileDto`）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeFileDto {
+    /// ツリーの番号
+    id: usize,
+    hits: Vec<CodeHitDto>,
+    /// 件数の上限を超えて、残りを出していない
+    more: bool,
+    /// 調べなかったときの理由（画面にそのまま出せる文）
+    skipped: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeHitDto {
+    /// 1から数える
+    line: u32,
+    /// 種類（`Rule::key`）
+    rule: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeScanDto {
+    files: Vec<CodeFileDto>,
+}
+
+/// 動いている調べの印。Drop で自分の分を外す
+struct ScanJob<'a> {
+    state: &'a AppState,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<'a> ScanJob<'a> {
+    /// 別のパッケージの調べかけは中止して外し、自分の印を足す
+    fn start(state: &'a AppState, package_id: u64) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut jobs = lock(&state.scan_jobs);
+        jobs.retain(|(p, c)| {
+            if *p != package_id {
+                c.store(true, Ordering::Relaxed);
+            }
+            *p == package_id
+        });
+        jobs.push((package_id, cancel.clone()));
+        Self { state, cancel }
+    }
+}
+
+impl Drop for ScanJob<'_> {
+    fn drop(&mut self) {
+        lock(&self.state.scan_jobs).retain(|(_, c)| !Arc::ptr_eq(c, &self.cancel));
+    }
+}
+
+const SCAN_TOO_LARGE: &str = "大きすぎるため調べていません";
+const SCAN_ENCRYPTED: &str = "パスワード付きのため調べていません";
+const SCAN_FAILED: &str = "読めませんでした";
+
+/// `root` の下（`root` 自身も含む）の .cs の、決まった書き方を探す。
+/// 読むだけなので Job は取らず、展開と同時に動いてよい。別のパッケージの依頼が来たら中止する
+#[tauri::command(async)]
+pub fn scan_code(
+    state: State<'_, AppState>,
+    package_id: u64,
+    root: usize,
+) -> Result<CodeScanDto, String> {
+    guard(|| {
+        let package = current(&state, package_id)?;
+        if root >= package.tree.nodes.len() {
+            return Err("項目が見つかりません".into());
+        }
+        let job = ScanJob::start(&state, package_id);
+        let cancel: &AtomicBool = &job.cancel;
+        // .cs のファイルを、ツリーの順に集める
+        let mut targets = Vec::new();
+        let mut stack = vec![root];
+        while let Some(i) = stack.pop() {
+            let n = &package.tree.nodes[i];
+            stack.extend(n.children.iter().rev());
+            if n.kind == Kind::File && n.name.to_ascii_lowercase().ends_with(".cs") {
+                targets.push(i);
+            }
+        }
+        let mut skipped: HashMap<usize, &'static str> = HashMap::new();
+        let mut scans: HashMap<usize, uptb_core::codescan::FileScan> = HashMap::new();
+        // パッケージごとに、GUID → 読む対象のノード
+        let mut by_pkg: HashMap<usize, Vec<(usize, &str)>> = HashMap::new();
+        let mut entries: Vec<(usize, usize)> = Vec::new();
+        for &id in &targets {
+            let node = &package.tree.nodes[id];
+            if node.size > uptb_core::codescan::SCAN_LIMIT {
+                skipped.insert(id, SCAN_TOO_LARGE);
+            } else if let Some((pkg, index)) = node.asset() {
+                match package.packages.get(pkg).and_then(|l| l.assets.get(index)) {
+                    Some(a) => by_pkg.entry(pkg).or_default().push((id, a.guid.as_str())),
+                    None => {
+                        skipped.insert(id, SCAN_FAILED);
+                    }
+                }
+            } else if let Some((zip, index)) = package.entry(id) {
+                if zip.entries.get(index).is_some_and(|e| e.encrypted) {
+                    skipped.insert(id, SCAN_ENCRYPTED);
+                } else {
+                    entries.push((id, index));
+                }
+            } else {
+                skipped.insert(id, SCAN_FAILED);
+            }
+        }
+        let mut record = |id: usize, bytes: Option<&[u8]>| match bytes
+            .and_then(uptb_core::codescan::scan_bytes)
+        {
+            Some(s) => {
+                scans.insert(id, s);
+            }
+            None => {
+                skipped.insert(id, SCAN_FAILED);
+            }
+        };
+        for (pkg, nodes) in &by_pkg {
+            let loaded = &package.packages[*pkg];
+            let wants: HashMap<String, u64> = nodes
+                .iter()
+                .map(|(_, g)| ((*g).to_owned(), uptb_core::codescan::SCAN_LIMIT))
+                .collect();
+            match uptb_core::preview::read_parts(loaded.source(), &wants, cancel) {
+                Ok(parts) => {
+                    for &(id, guid) in nodes {
+                        record(id, parts.get(guid).and_then(|p| p.asset.as_deref()));
+                    }
+                }
+                Err(uptb_core::Error::Cancelled) => return Err("中止しました".into()),
+                Err(e) => {
+                    log::failure("scan", e.kind());
+                    for &(id, _) in nodes {
+                        record(id, None);
+                    }
+                }
+            }
+        }
+        if let (false, Some(zip)) = (entries.is_empty(), package.zip.as_ref()) {
+            let indices: Vec<usize> = entries.iter().map(|&(_, i)| i).collect();
+            match uptb_core::archive::read_many(
+                &zip.path,
+                &indices,
+                uptb_core::codescan::SCAN_LIMIT,
+                cancel,
+            ) {
+                Ok(read) => {
+                    let read: HashMap<usize, Vec<u8>> = read.into_iter().collect();
+                    for &(id, index) in &entries {
+                        record(id, read.get(&index).map(Vec::as_slice));
+                    }
+                }
+                Err(uptb_core::Error::Cancelled) => return Err("中止しました".into()),
+                Err(e) => {
+                    log::failure("scan", e.kind());
+                    for &(id, _) in &entries {
+                        record(id, None);
+                    }
+                }
+            }
+        } else {
+            for &(id, _) in &entries {
+                record(id, None);
+            }
+        }
+        let files = targets
+            .into_iter()
+            .map(|id| match scans.remove(&id) {
+                Some(s) => CodeFileDto {
+                    id,
+                    hits: s
+                        .hits
+                        .into_iter()
+                        .map(|h| CodeHitDto {
+                            line: h.line,
+                            rule: h.rule.key().to_owned(),
+                            text: h.text,
+                        })
+                        .collect(),
+                    more: s.more,
+                    skipped: None,
+                },
+                None => CodeFileDto {
+                    id,
+                    hits: Vec::new(),
+                    more: false,
+                    skipped: Some(skipped.get(&id).copied().unwrap_or(SCAN_FAILED).to_owned()),
+                },
+            })
+            .collect();
+        Ok(CodeScanDto { files })
+    })
 }
 
 /// 3D で組み立てたシーンの1つのオブジェクト（画面の src/ui/scene3d.ts が読む）

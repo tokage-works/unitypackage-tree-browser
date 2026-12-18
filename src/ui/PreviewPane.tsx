@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useRef } from "react";
 import type { Event } from "../app/machine";
 import type { ViewModel } from "../app/viewmodel";
 
@@ -30,6 +30,61 @@ function Model3d({
   );
 }
 
+type TextBody = Extract<NonNullable<ViewModel["preview"]>["body"], { kind: "text" }>;
+
+/** 本文。印を付ける行だけを mark にし、残りは連続した文字列のまま並べる */
+function marked(text: string, marks: number[]): ReactNode[] {
+  if (marks.length === 0) return [text];
+  const lines = text.split("\n");
+  const out: ReactNode[] = [];
+  let from = 0;
+  for (const m of marks) {
+    if (m < 1 || m > lines.length || m - 1 < from) continue;
+    if (m - 1 > from) out.push(lines.slice(from, m - 1).join("\n") + "\n");
+    out.push(
+      <mark key={m} className="preview__hit" data-line={m}>
+        {lines[m - 1]}
+      </mark>,
+    );
+    from = m;
+    if (m < lines.length) out.push("\n");
+  }
+  if (from < lines.length) out.push(lines.slice(from).join("\n"));
+  return out;
+}
+
+/** テキストの本文。.cs で見つかった書き方があれば、上に一覧を出し、押すと本文の該当の行へ動く */
+function TextView({ b }: { b: TextBody }) {
+  const pre = useRef<HTMLPreElement>(null);
+  // marks は描くたびに新しい配列になるので、中身で比べる（512 KB の本文を毎回分けないため）
+  const markKey = b.marks.join(",");
+  const body = useMemo(() => marked(b.text, b.marks), [b.text, markKey]);
+  const jump = (line: number) => {
+    // 表示している先頭の 512 KB より先の行は、mark が無いので何もしない
+    pre.current?.querySelector(`mark[data-line="${line}"]`)?.scrollIntoView({ block: "center" });
+  };
+  return (
+    <>
+      {b.note && <div className="preview__caption">{b.note}</div>}
+      {b.findingsNote && <div className="preview__caption preview__findings-note">{b.findingsNote}</div>}
+      {b.findings && b.findings.length > 0 && (
+        <div className="findings">
+          {b.findings.map((f, i) => (
+            <button key={i} type="button" className="findings__row" onClick={() => jump(f.line)} title={f.text}>
+              <span className="findings__line">{f.line}</span>
+              <span className="findings__label">{f.label}</span>
+              <span className="findings__text">{f.text}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <pre ref={pre} className="preview__text">
+        {body}
+      </pre>
+    </>
+  );
+}
+
 /** 右のプレビューの欄。選んだファイルの中身（画像・テキスト・3D・シーンや Prefab の構成）か、案内を出す */
 export function PreviewPane({
   props,
@@ -57,12 +112,7 @@ export function PreviewPane({
               {b.caption && <div className="preview__caption">{b.caption}</div>}
             </div>
           )}
-          {b.kind === "text" && (
-            <>
-              {b.note && <div className="preview__caption">{b.note}</div>}
-              <pre className="preview__text">{b.text}</pre>
-            </>
-          )}
+          {b.kind === "text" && <TextView b={b} />}
           {b.kind === "model" && (
             <Model3d id={b.id} data={b.data} caption={b.caption} hint={b.hint} onEvent={onEvent} />
           )}

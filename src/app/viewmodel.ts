@@ -14,15 +14,17 @@ import {
 import {
   ancestry,
   codeCounts,
+  codeKind,
   displayPath,
   folderChildren,
+  isCsFile,
   isUnloaded,
   kindKey,
   type Pkg,
   ROOT,
   visibleTree,
 } from "./pkg";
-import type { BuildInfo, ModelFormat, ModelStats, OutlineRow, ScenePreview, ShellMenuTarget } from "./types";
+import type { BuildInfo, CodeFileDto, ModelFormat, ModelStats, OutlineRow, ScenePreview, ShellMenuTarget } from "./types";
 
 export function formatSize(bytes: number): string {
   // エクスプローラーと同じく KB で切り上げる
@@ -88,6 +90,8 @@ export interface ListRow {
   guid: string;
   meta: boolean;
   preview: boolean;
+  /** 注意する書き方（codeOnly のときだけ。空なら何も出さない） */
+  caution: string;
   /** 探した結果のとき、今のフォルダから見た場所 */
   location: string;
   selected: boolean;
@@ -132,6 +136,8 @@ export interface ViewModel {
     rows: ListRow[];
     sort: { key: SortKey; desc: boolean };
     showLocation: boolean;
+    /** 「注意」の列を出す（codeOnly のとき） */
+    showCaution: boolean;
     dragEnabled: boolean;
     focusIndex: number;
     empty: string | null;
@@ -236,7 +242,17 @@ export type PreviewBody =
   | { kind: "hint"; text: string }
   | { kind: "loading"; name: string }
   | { kind: "image"; name: string; url: string; caption: string }
-  | { kind: "text"; name: string; text: string; note: string | null }
+  | {
+      kind: "text";
+      name: string;
+      text: string;
+      note: string | null;
+      /** .cs で、見つかった書き方。調べていない・.cs でなければ null */
+      findings: Finding[] | null;
+      /** 本文で印を付ける行（1 始まり、昇順、重複なし） */
+      marks: number[];
+      findingsNote: string | null;
+    }
   /** シーン・Prefab。3D（view3d）・構成（rows）・テキストを、mode で切り替えて見せる */
   | {
       kind: "outline";
@@ -269,6 +285,62 @@ export type OutlineRowView = {
   /** 入れ子の Prefab */
   prefab: boolean;
 };
+
+export type Finding = { line: number; label: string; text: string };
+
+/** 規則の表示名（長い形・一覧に出す短い形）。表の順が一覧に出す順 */
+const RULES: Record<string, { label: string; short: string }> = {
+  process: { label: "外部プログラムの起動", short: "起動" },
+  network: { label: "通信", short: "通信" },
+  delete: { label: "ファイルの削除", short: "削除" },
+  autorun: { label: "Unity で自動で動く処理", short: "自動実行" },
+  registry: { label: "レジストリ", short: "レジストリ" },
+  native: { label: "Windows の機能の直接呼び出し", short: "ネイティブ" },
+  loadCode: { label: "コードの読み込み", short: "コード読込" },
+  base64: { label: "Base64 の復元", short: "Base64" },
+};
+const RULE_ORDER = [...Object.keys(RULES), "other"];
+const OTHER_RULE = { label: "その他", short: "その他" };
+
+const ruleKey = (rule: string) => (Object.hasOwn(RULES, rule) ? rule : "other");
+const ruleOf = (rule: string) => (Object.hasOwn(RULES, rule) ? RULES[rule] : OTHER_RULE);
+
+const SCAN_NOTE_EXPLAIN =
+  "スクリプト（.cs）の中から、外部プログラムの起動・通信・ファイルの削除などの決まった書き方を探します。見つからなくても安全とは限りません。DLL の中は調べていません。";
+
+/** 一覧の「注意」の列。例：「3 · 起動・通信」（列が狭くても数が見えるよう、数を先に出す） */
+function cautionOf(state: State, node: Pkg["nodes"][number], id: number): string {
+  if (isCsFile(node)) {
+    const file = state.scan?.files[id];
+    if (!file) return state.scan?.failed ? "" : "調べています…";
+    if (file.skipped) return "調べていません";
+    if (file.hits.length === 0) return "";
+    const keys = new Set(file.hits.map((h) => ruleKey(h.rule)));
+    const labels = RULE_ORDER.filter((k) => keys.has(k)).map((k) => (k === "other" ? OTHER_RULE.short : RULES[k].short));
+    return `${file.hits.length.toLocaleString()} · ${labels.join("・")}`;
+  }
+  return codeKind(node) !== null ? "中は調べていません" : "";
+}
+
+/** .cs のプレビューに添える、見つかった書き方と印を付ける行 */
+function findingsView(
+  state: State,
+  id: number,
+  isCs: boolean,
+): { findings: Finding[] | null; marks: number[]; findingsNote: string | null } {
+  const none = { findings: null, marks: [], findingsNote: null };
+  if (!isCs || !state.scan) return none;
+  const file: CodeFileDto | undefined = state.scan.files[id];
+  if (!file) return state.scan.running > 0 ? { ...none, findingsNote: "注意する書き方を調べています…" } : none;
+  if (file.skipped) return { ...none, findingsNote: file.skipped };
+  const findings = file.hits.map((h) => ({ line: h.line, label: ruleOf(h.rule).label, text: h.text }));
+  const marks = [...new Set(findings.map((f) => f.line))].sort((a, b) => a - b);
+  const findingsNote =
+    findings.length === 0
+      ? "決まった書き方は見つかりませんでした（安全という意味ではありません）"
+      : `注意する書き方 ${findings.length.toLocaleString()} 箇所（見つからなくても安全とは限りません）${file.more ? "。200 箇所まで表示しています" : ""}`;
+  return { findings, marks, findingsNote };
+}
 
 const TEXT_NOTE = "先頭の 512 KB だけを表示しています";
 const MODEL_HINT = "ドラッグで回す · ホイールで寄る · 右ドラッグで動かす · ダブルクリックで戻す（色はパッケージの中の .mat から付け、陰影は再現しません）";
@@ -310,6 +382,19 @@ function outlineRow(r: OutlineRow): OutlineRowView {
   };
 }
 
+/** ステータスバーの注意の後ろに足す、.cs を調べた結果（先頭に区切りを含む。何も足さないなら空） */
+function scanSummary(state: State): string {
+  const scan = state.scan;
+  if (!scan) return "";
+  if (scan.running > 0) return " · 調べています…";
+  if (scan.failed) return " · 調べられませんでした";
+  const files = Object.values(scan.files);
+  const total = files.reduce((sum, f) => sum + f.hits.length, 0);
+  if (total > 0) return ` · 注意する書き方 ${total.toLocaleString()} 箇所${files.some((f) => f.more) ? "以上" : ""}`;
+  if (files.some((f) => !f.skipped)) return " · 決まった書き方は見つかりませんでした";
+  return "";
+}
+
 /** スクリプト・DLL などが入っていれば、その注意 */
 function codeWarning(state: State, pkg: Pkg): NonNullable<ViewModel["status"]["codeWarning"]> | null {
   const c = codeCounts(pkg);
@@ -319,16 +404,18 @@ function codeWarning(state: State, pkg: Pkg): NonNullable<ViewModel["status"]["c
     c.program ? `実行ファイル ${c.program.toLocaleString()}` : "",
   ].filter((p) => p !== "");
   if (parts.length === 0) return null;
+  const scanned = scanSummary(state);
   const title = [
     c.script || c.dll ? "スクリプトと DLL は、Unity にインポートすると動きます。" : "",
     c.program ? "実行ファイル（exe・bat など）は、開くと Windows の上で動きます。" : "",
     "作者を信頼できるものだけを使ってください。押すと、それらのファイルだけを一覧に出します。",
     c.unloaded ? "まだ開いていない unitypackage の中は数えていません。" : "",
+    SCAN_NOTE_EXPLAIN,
   ]
     .filter((t) => t !== "")
     .join("\n");
   return {
-    label: `⚠ ${parts.join("・")} が入っています`,
+    label: `⚠ ${parts.join("・")} が入っています${scanned}`,
     title,
     enabled: state.phase === "ready",
     active: state.codeOnly,
@@ -389,7 +476,13 @@ function previewBody(state: State, pkg: Pkg): PreviewBody {
       return { kind: "image", name, url: c.url, caption: c.unity ? "Unity が作ったプレビュー" : size };
     }
     case "text":
-      return { kind: "text", name, text: c.text, note: c.truncated ? TEXT_NOTE : null };
+      return {
+        kind: "text",
+        name,
+        text: c.text,
+        note: c.truncated ? TEXT_NOTE : null,
+        ...findingsView(state, p.id, !!pkg.nodes[p.id] && isCsFile(pkg.nodes[p.id])),
+      };
     case "outline": {
       // 形を持つものが無ければ 3D は出さず、構成を見せる
       const can3d = c.shapes > 0;
@@ -475,6 +568,7 @@ export function viewModel(state: State): ViewModel {
         guid: n.guid,
         meta: n.meta,
         preview: n.preview,
+        caution: state.codeOnly ? cautionOf(state, n, id) : "",
         location: showLocation
           ? ancestry(pkg, n.parent)
               .slice(ancestry(pkg, state.folder).length)
@@ -489,6 +583,7 @@ export function viewModel(state: State): ViewModel {
       rows,
       sort: state.sort,
       showLocation,
+      showCaution: state.codeOnly,
       dragEnabled: ready,
       focusIndex: state.focus === null ? -1 : ids.indexOf(state.focus),
       empty:

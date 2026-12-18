@@ -550,6 +550,63 @@ img {
   -webkit-user-select: text;
 }
 
+.preview__text .preview__hit {
+  background: #ffe08a;
+  color: inherit;
+}
+
+.preview__findings-note {
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-line);
+}
+
+/* .cs で見つかった、注意する書き方の一覧（高さに上限を付けてスクロール） */
+.findings {
+  flex: none;
+  max-height: 140px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.findings__row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.findings__row:hover {
+  background: var(--hover);
+}
+
+.findings__line {
+  flex: none;
+  min-width: 36px;
+  text-align: right;
+  color: var(--muted);
+}
+
+.findings__label {
+  flex: none;
+  font-weight: 600;
+}
+
+.findings__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: "Cascadia Mono", Consolas, "BIZ UDGothic", monospace;
+}
+
 /* 3D モデル */
 .model {
   flex: 1;

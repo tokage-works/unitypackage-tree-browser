@@ -12,6 +12,7 @@ import {
   folderChildren,
   graft,
   innerPath,
+  isCsFile,
   isUnloaded,
   kindKeys,
   packageRoot,
@@ -22,6 +23,8 @@ import {
 } from "./pkg";
 import type {
   BuildInfo,
+  CodeFileDto,
+  CodeScanDto,
   Context,
   DragOutcome,
   DragRequest,
@@ -126,6 +129,8 @@ export interface State {
    * waiting：選び直しが続く間は読まずに待つ（PREVIEW_DELAY）、loading：読んでいる、done：読んだ
    */
   preview: { id: number; status: "waiting" | "loading" | "done"; content: PreviewContent | null } | null;
+  /** .cs の注意する書き方を調べた結果（パッケージを開くたびに作り直す） */
+  scan: CodeScan | null;
   /** プレビューの欄の幅 */
   previewWidth: number;
   /** シーン・Prefab を、3D・構成・テキストのどれで見せるか */
@@ -141,6 +146,14 @@ export interface State {
   update: string | null;
   /** 更新を頼んで、終了を待っている */
   updating: boolean;
+}
+
+/** running は調べている最中の依頼の数、files は調べた .cs（ノードの番号が key） */
+export interface CodeScan {
+  packageId: number;
+  running: number;
+  failed: boolean;
+  files: Record<number, CodeFileDto>;
 }
 
 /** シーン・Prefab を、3D・構成・テキストのどれで見せるか */
@@ -165,6 +178,8 @@ export type Event =
   | { type: "openFailed"; message: string }
   /** zip の中の unitypackage を開いた */
   | { type: "innerLoaded"; inner: InnerDto }
+  | { type: "codeScanned"; packageId: number; result: CodeScanDto }
+  | { type: "codeScanFailed"; packageId: number; message: string }
   | { type: "innerFailed"; message: string }
   | { type: "extractFinished"; outcome: ExtractOutcome }
   | { type: "extractFailed"; message: string }
@@ -261,6 +276,8 @@ export type Effect =
   /** ms ミリ秒後に previewTimerFired を返す */
   | { type: "previewTimer"; id: number; ms: number }
   | { type: "loadPreview"; packageId: number; id: number }
+  /** root の下の .cs の注意する書き方を調べる */
+  | { type: "scanCode"; packageId: number; root: number }
   /** シーン・Prefab の 3D の組み立てを読む */
   | { type: "loadScene"; packageId: number; id: number }
   | { type: "pickPackage" }
@@ -312,6 +329,7 @@ export const initialState: State = {
   nextNoticeId: 1,
   kinds: {},
   preview: null,
+  scan: null,
   previewWidth: 320,
   previewMode: "3d",
   dragOver: false,
@@ -735,6 +753,7 @@ export function transition(state: State, event: Event): Result {
         focus: null,
         filter: "",
         preview: null,
+        scan: { packageId: pkg.id, running: 0, failed: false, files: {} },
         notices: state.notices.filter((n) => n.kind !== "error"),
       };
       // zip の中の unitypackage が1つだけで、開いてあれば、その中から見せる
@@ -744,7 +763,12 @@ export function transition(state: State, event: Event): Result {
       next = withSkipped(next, pkg.issues);
       for (const n of event.pkg.notices) next = withNotice(next, n.kind, n.text);
       const keys = kindKeys(pkg).filter((k) => !(k in state.kinds));
-      return { state: next, effects: keys.length ? [{ type: "loadKinds", keys }] : [] };
+      const effects: Effect[] = keys.length ? [{ type: "loadKinds", keys }] : [];
+      if (pkg.nodes.some(isCsFile)) {
+        next = { ...next, scan: { packageId: pkg.id, running: 1, failed: false, files: {} } };
+        effects.push({ type: "scanCode", packageId: pkg.id, root: ROOT });
+      }
+      return { state: next, effects };
     }
     case "innerLoaded": {
       const node = event.inner.node;
@@ -757,7 +781,25 @@ export function transition(state: State, event: Event): Result {
       let next = navigate(idle({ ...state, pkg, inner: null }), initialFolder(pkg, node));
       next = withSkipped(next, event.inner.issues);
       const keys = kindKeys(event.inner).filter((k) => !(k in state.kinds));
-      return { state: next, effects: keys.length ? [{ type: "loadKinds", keys }] : [] };
+      const effects: Effect[] = keys.length ? [{ type: "loadKinds", keys }] : [];
+      if (event.inner.nodes.some(isCsFile)) {
+        const scan = state.scan ?? { packageId: pkg.id, running: 0, failed: false, files: {} };
+        next = { ...next, scan: { ...scan, running: scan.running + 1 } };
+        effects.push({ type: "scanCode", packageId: pkg.id, root: node });
+      }
+      return { state: next, effects };
+    }
+    case "codeScanned": {
+      const scan = state.scan;
+      if (!scan || state.pkg?.id !== event.packageId || scan.packageId !== event.packageId) return same(state);
+      const files = { ...scan.files };
+      for (const f of event.result.files) files[f.id] = f;
+      return same({ ...state, scan: { ...scan, running: Math.max(0, scan.running - 1), files } });
+    }
+    case "codeScanFailed": {
+      const scan = state.scan;
+      if (!scan || state.pkg?.id !== event.packageId || scan.packageId !== event.packageId) return same(state);
+      return same({ ...state, scan: { ...scan, running: Math.max(0, scan.running - 1), failed: true } });
     }
     case "innerFailed": {
       if (state.phase !== "loadingInner") return same(state);

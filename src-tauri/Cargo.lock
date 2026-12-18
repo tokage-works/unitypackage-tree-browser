@@ -3694,7 +3694,7 @@ checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "unitypackage-tree-browser"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "base64 0.22.1",
  "png",
@@ -3718,13 +3718,14 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "uptb-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bzip2",
  "encoding_rs",
  "flate2",
  "image",
  "imagesize",
+ "regex",
  "tar",
  "thiserror 2.0.21",
  "zip",

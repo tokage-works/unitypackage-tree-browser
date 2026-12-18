@@ -12,6 +12,7 @@
 //! （[`session::Session`]）。zip は [`archive`] で読む。
 
 pub mod archive;
+pub mod codescan;
 pub mod error;
 pub mod extract;
 pub mod material;
